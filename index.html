@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Core Logistic Scanner</title>
+<style>
+:root{--bg:#0f1720;--card:#18232f;--ink:#eef3f7;--mut:#93a4b3;--acc:#ff7a1a;--ok:#2fbf71;--bad:#ff5a5a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,system-ui,sans-serif;padding:env(safe-area-inset-top) 12px calc(env(safe-area-inset-bottom) + 12px)}
+h1{font-size:18px;margin:12px 0}
+.cam{position:relative;width:100%;aspect-ratio:3/4;background:#000;border-radius:14px;overflow:hidden}
+video{width:100%;height:100%;object-fit:cover}
+.frame{position:absolute;inset:8%;border:2px dashed rgba(255,255,255,.5);border-radius:10px;pointer-events:none}
+button{font:inherit;font-weight:600;border:0;border-radius:12px;padding:14px;min-height:48px;width:100%;margin-top:10px;background:var(--card);color:var(--ink)}
+button.main{background:var(--acc);color:#111;font-size:19px}
+button:disabled{opacity:.5}
+.card{background:var(--card);border-radius:14px;padding:12px;margin-top:12px}
+label{display:block;font-size:13px;color:var(--mut);margin-top:8px}
+input,select{font:inherit;font-size:16px;width:100%;padding:10px;border-radius:10px;border:1px solid #2c3b4a;background:#0c131a;color:var(--ink)}
+.status{margin-top:10px;font-size:14px;color:var(--mut);min-height:20px}
+.warn{color:var(--acc)}.good{color:var(--ok)}.err{color:var(--bad)}
+.row{display:flex;gap:8px}.row>*{flex:1}
+.hidden{display:none}
+small{color:var(--mut)}
+</style>
+</head>
+<body>
+<h1>Core Logistic Scanner</h1>
+
+<div id="pair" class="card hidden">
+  <b>Emparejar con la computadora</b>
+  <label for="code">Escribe el código que sale en la extensión de la PC</label>
+  <input id="code" autocomplete="off" autocapitalize="characters" placeholder="Ej: K7Q2M9XW4T">
+  <button class="main" id="savePair">Guardar</button>
+</div>
+
+<div id="app" class="hidden">
+  <div class="cam"><video id="v" playsinline muted autoplay></video><div class="frame"></div></div>
+  <button class="main" id="shot">Escanear etiqueta</button>
+  <div class="status" id="st"></div>
+
+  <div id="res" class="card hidden">
+    <label for="sup">Supplier</label>
+    <select id="sup"></select>
+    <label for="trk">Tracking</label>
+    <input id="trk">
+    <label for="nm">Cliente (para buscar en Core Hub)</label>
+    <input id="nm">
+    <div id="notes" class="status warn"></div>
+    <div class="row"><button id="again">Repetir</button><button class="main" id="send">Enviar a la PC</button></div>
+  </div>
+
+  <div class="card"><small>Emparejado con: <span id="pc"></span> · <a href="#" id="unpair" style="color:var(--mut)">cambiar</a></small></div>
+</div>
+
+<canvas id="c" class="hidden"></canvas>
+
+<script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script src="parser.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const st = (t, cls) => { $('st').textContent = t; $('st').className = 'status ' + (cls || ''); };
+let code = ''; try { code = localStorage.getItem('cls_code') || ''; } catch (e) {}
+let worker = null, last = null;
+
+for (const [n, id] of Object.entries(CLS.SUPPLIERS)) $('sup').insertAdjacentHTML('beforeend', `<option value="${id}">${n}</option>`);
+$('sup').insertAdjacentHTML('afterbegin', '<option value="">— elegir —</option>');
+
+function show() {
+  $('pair').classList.toggle('hidden', !!code);
+  $('app').classList.toggle('hidden', !code);
+  $('pc').textContent = code;
+  if (code) startCam();
+}
+$('savePair').onclick = () => {
+  const v = $('code').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (v.length < 8) { alert('El código tiene que tener al menos 8 letras o números'); return; }
+  code = v; try { localStorage.setItem('cls_code', code); } catch (e) {}
+  show();
+};
+$('unpair').onclick = e => { e.preventDefault(); code = ''; try { localStorage.removeItem('cls_code'); } catch (x) {} show(); };
+
+async function startCam() {
+  if ($('v').srcObject) return;
+  try {
+    $('v').srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false });
+  } catch (e) { st('No pude abrir la cámara: ' + e.message, 'err'); }
+  if (!worker) {
+    st('Preparando el lector de texto…');
+    worker = await Tesseract.createWorker('eng');
+    st('Listo. Apunta a la etiqueta y toca Escanear.', 'good');
+  }
+}
+
+function readBarcodes(canvas) {
+  const hints = new Map();
+  const F = ZXing.BarcodeFormat;
+  hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [F.CODE_128, F.CODE_39, F.ITF, F.EAN_13, F.UPC_A, F.DATA_MATRIX, F.QR_CODE, F.PDF_417]);
+  hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+  const out = new Set();
+  const tryIt = cv => {
+    try {
+      const bmp = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(cv)));
+      const reader = new ZXing.GenericMultipleBarcodeReader(new ZXing.MultiFormatReader());
+      for (const r of reader.decodeMultiple(bmp, hints)) out.add(r.getText());
+    } catch (e) {}
+  };
+  tryIt(canvas);
+  // también girada 90° por si la etiqueta está de lado
+  const r = document.createElement('canvas'); r.width = canvas.height; r.height = canvas.width;
+  const x = r.getContext('2d'); x.translate(r.width, 0); x.rotate(Math.PI / 2); x.drawImage(canvas, 0, 0);
+  tryIt(r);
+  return [...out];
+}
+
+$('shot').onclick = async () => {
+  const v = $('v'); if (!v.videoWidth) return;
+  $('shot').disabled = true; $('res').classList.add('hidden');
+  const c = $('c'); c.width = v.videoWidth; c.height = v.videoHeight;
+  c.getContext('2d').drawImage(v, 0, 0);
+  st('Leyendo códigos de barras…');
+  const codes = readBarcodes(c);
+  st('Leyendo el texto de la etiqueta…');
+  let text = '';
+  try { text = (await worker.recognize(c)).data.text; } catch (e) {}
+  last = CLS.parseLabel(codes, text);
+  $('sup').value = last.supplierId || '';
+  $('trk').value = last.tracking; $('nm').value = last.search;
+  $('notes').textContent = last.notes.join(' · ');
+  $('res').classList.remove('hidden');
+  st(last.needsReview ? 'Revisa los datos antes de enviar.' : 'Todo leído. Toca Enviar.', last.needsReview ? 'warn' : 'good');
+  $('shot').disabled = false;
+};
+$('again').onclick = () => { $('res').classList.add('hidden'); st('Apunta y toca Escanear.'); };
+
+$('send').onclick = async () => {
+  const sel = $('sup');
+  const msg = { v: 1, at: Date.now(), supplierId: sel.value, supplier: sel.options[sel.selectedIndex].text,
+    tracking: $('trk').value.trim(), search: $('nm').value.trim(), codes: last ? last.codes : [] };
+  if (!msg.supplierId || !msg.tracking || !msg.search) { st('Falta el supplier, el tracking o el cliente.', 'err'); return; }
+  $('send').disabled = true;
+  try {
+    const r = await fetch('https://ntfy.sh/cls-' + code, { method: 'POST', body: JSON.stringify(msg) });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    st('Enviado a la PC ✓', 'good'); $('res').classList.add('hidden');
+  } catch (e) { st('No se pudo enviar: ' + e.message, 'err'); }
+  $('send').disabled = false;
+};
+
+show();
+}
+</script>
+</body>
+</html>
