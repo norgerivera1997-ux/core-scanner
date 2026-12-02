@@ -197,11 +197,36 @@
     return { group: '', name: '', search: '' };
   }
 
+  // De un nombre completo (que el OCR puede leer con errores) escoge UNA sola palabra
+  // para buscar en Core Hub. Con una palabra salen más clientes y se elige el correcto en la PC.
+  const STOP = /^(OCEAN|AIR|PBM|DSR|GEO|JALEX|JLX|MR|MRS|MS|SR|SRA|DE|DEL|LA|LOS|LAS|Y|THE|TO|ATTN|SHIP|MIAMI|DORAL|FL|NW|SUITE|STE)$/i;
+  function nameWords(name) {
+    return clean(name || '').split(/[\s.\-]+/).map(w => w.replace(/^'+|'+$/g, ''))
+      .filter(w => w.length >= 3 && !STOP.test(w) && /[aeiouáéíóúAEIOUÁÉÍÓÚ]/.test(w));
+  }
+  function bestWord(name) {
+    const ws = nameWords(name);
+    if (!ws.length) return '';
+    const score = w => {
+      let sc = Math.min(w.length, 10);
+      if (/[^A-Za-zÀ-ÿ']/.test(w)) sc -= 4;                 // símbolos raros
+      if (/[bcdfghjklmnpqrstvwxz]{4,}/i.test(w)) sc -= 4;     // consonantes seguidas = basura del OCR
+      if (/([A-Za-z])\1\1/.test(w)) sc -= 3;                  // letras repetidas 3 veces
+      if (w.length > 14) sc -= 3;
+      return sc;
+    };
+    // ante empate gana la última palabra (casi siempre el apellido)
+    let best = ws[0];
+    for (const w of ws) if (score(w) >= score(best)) best = w;
+    return best;
+  }
+
   function parseLabel(codes, text) {
     codes = [...new Set((codes || []).map(c => String(c).trim()).filter(Boolean))];
     text = text || '';
     const tr = findTracking(codes, text);
     const nm = findName(text);
+    if (nm.search && nm.search !== 'CoreONE') nm.search = bestWord(nm.search) || nm.search;
     const notes = [];
     if (tr.review) notes.push(tr.review);
     if (!nm.search) notes.push('No encontré el nombre del cliente');
@@ -210,10 +235,11 @@
     return {
       supplier: tr.supplier, supplierId: SUPPLIERS[tr.supplier] || null,
       tracking: tr.tracking, name: nm.name, search: nm.search, group: nm.group,
-      needsReview: notes.length > 0, notes, codes, candidates
+      needsReview: notes.length > 0, notes, codes, candidates,
+      nameWords: nm.search === 'CoreONE' ? [] : nameWords(nm.name)
     };
   }
 
-  root.CLS = { parseLabel, SUPPLIERS };
+  root.CLS = { parseLabel, SUPPLIERS, bestWord, nameWords };
   if (typeof module !== 'undefined') module.exports = root.CLS;
 })(typeof window !== 'undefined' ? window : globalThis);
