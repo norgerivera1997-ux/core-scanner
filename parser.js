@@ -126,7 +126,9 @@
   // ---------- Nombre del cliente ----------
   // Grupos con las confusiones típicas del OCR. Deben ir separados de letras normales
   // (para que "GEORGE" no cuente como GEO), salvo que les sigan OCEAN/AIR/CORE pegados (Walmart).
-  const GROUP_RE = /(?:^|[^A-Z])(P[B8]M|D[S5]R|[G6][E3][O0]|J[A4]L[E3]X|JLX)(?=OCEAN|AIR|CORE|[^A-Z]|$)/i;
+  const GROUP_RE = /(?:^|[^A-Z]|[O0]C[E3]A[NM]|A[I1L|]R)(P[B8]M|D[S5]R|[G6][E3][O0]|J[A4]L[E3]X|JLX)(?=OCEAN|AIR|CORE|[^A-Z]|$)/i;
+  // grupo pegado a otras letras pero seguido de OCEAN/AIR (ej. "Pedro RamosPBMAIR")
+  const GROUP_GLUED = /(P[B8]M|D[S5]R|[G6][E3][O0]|J[A4]L[E3]X|JLX)(?=[O0]C[E3]A[NM]|A[I1L|]R)/i;
   function normGroup(g) {
     g = g.toUpperCase();
     if (/^P/.test(g)) return 'PBM';
@@ -134,7 +136,13 @@
     if (/^[G6]/.test(g)) return 'GEO';
     return 'JALEX';
   }
+  const MODE = '(?:[O0]C[E3]A[NM]|A[I1L|]R)';
   function cleanName(s) {
+    // quitar OCEAN/AIR pegados al principio o al final (ej. "AIRJuan Perez", "Juan PerezOCEAN")
+    s = (s || '').replace(new RegExp('^[\\s\\-_:./]*' + MODE + '+', 'i'), ' ')
+      .replace(new RegExp(MODE + '[\\s\\-_:./]*$', 'i'), ' ')
+      // separar palabras pegadas tipo "JuanPerez" → "Juan Perez"
+      .replace(/([a-zà-ÿ])([A-ZÀ-Þ])/g, '$1 $2');
     s = clean(s.replace(NOISE, ' ').replace(/[^A-Za-zÀ-ÿ' .\-]/g, ' '));
     // quitar letras sueltas de basura al inicio y al final
     s = s.replace(/^([A-Za-z][ .\-]+)+/, '').replace(/([ .\-]+[A-Za-z])+$/, '');
@@ -146,7 +154,7 @@
     // 1) Línea con el grupo (PBM, DSR, GEO, JALEX/JLX)
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i];
-      const m = l.match(GROUP_RE);
+      const m = l.match(GROUP_RE) || l.match(GROUP_GLUED);
       if (!m) continue;
       const group = normGroup(m[1]);
       const at = l.toUpperCase().indexOf(m[1].toUpperCase());
