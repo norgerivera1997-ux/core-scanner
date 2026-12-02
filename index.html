@@ -54,7 +54,6 @@ small{color:var(--mut)}
     <label for="nm">Cliente (para buscar en Core Hub)</label>
     <input id="nm">
     <div class="chips" id="nmWords"></div>
-    <small style="color:var(--mut)">Se busca una sola palabra; el cliente correcto lo eliges en la PC.</small>
     <label for="wt">Peso (lbs)</label>
     <input id="wt" inputmode="decimal" placeholder="Ej: 2.5">
     <div id="notes" class="status warn"></div>
@@ -261,7 +260,7 @@ $('again').onclick = () => { $('res').classList.add('hidden'); resetScan(); st('
 $('send').onclick = async () => {
   const sel = $('sup');
   const msg = { v: 1, at: Date.now(), supplierId: sel.value, supplier: sel.options[sel.selectedIndex].text,
-    tracking: $('trk').value.trim(), search: $('nm').value.trim(), fullName: last ? last.name : '', pickOnPC: true, group: last ? last.group : '', weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [] };
+    tracking: $('trk').value.trim(), search: $('nm').value.trim(), fullName: last ? last.name : '', pickOnPC: !!(last && last.nameUnsure), group: last ? last.group : '', weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [] };
   if (!msg.supplierId || !msg.tracking || !msg.search) { st('Falta el supplier, el tracking o el cliente.', 'err'); return; }
   if (!/^\d+(\.\d+)?$/.test(msg.weight)) { st('Escribe el peso.', 'err'); $('wt').focus(); return; }
   $('send').disabled = true;

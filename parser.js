@@ -221,25 +221,41 @@
     return best;
   }
 
+  // ¿El OCR leyó bien el nombre completo? Solo si todas las palabras se ven limpias.
+  function nameLooksGood(name) {
+    const ws = clean(name || '').split(/\s+/).filter(Boolean);
+    if (ws.length < 2 || ws.length > 5) return false;
+    return ws.every(w => /^[A-Za-zÀ-ÿ'.\-]{2,14}$/.test(w)
+      && (w.length <= 3 || /[aeiouyáéíóúAEIOUYÁÉÍÓÚ]/.test(w))
+      && !/[bcdfghjklmnpqrstvwxz]{4,}/i.test(w)
+      && !/([A-Za-z])\1\1/.test(w)
+      && !/[a-z][A-Z]/.test(w));                         // mayúsculas en medio = basura
+  }
+
   function parseLabel(codes, text) {
     codes = [...new Set((codes || []).map(c => String(c).trim()).filter(Boolean))];
     text = text || '';
     const tr = findTracking(codes, text);
     const nm = findName(text);
-    if (nm.search && nm.search !== 'CoreONE') nm.search = bestWord(nm.search) || nm.search;
+    // Si el nombre se leyó bien se manda completo; si no, una sola palabra para elegir en la PC.
+    let unsure = false;
+    if (nm.search && nm.search !== 'CoreONE' && !nameLooksGood(nm.search)) {
+      nm.search = bestWord(nm.search) || nm.search; unsure = true;
+    }
     const notes = [];
     if (tr.review) notes.push(tr.review);
     if (!nm.search) notes.push('No encontré el nombre del cliente');
+    if (unsure) notes.push('El nombre no se leyó claro: se busca una sola palabra, elige el cliente en la PC');
     // otros códigos que podrían ser el tracking, para elegir con un toque
     const candidates = codes.filter(c => c !== tr.tracking && c.length >= 8 && c.length <= 40);
     return {
       supplier: tr.supplier, supplierId: SUPPLIERS[tr.supplier] || null,
       tracking: tr.tracking, name: nm.name, search: nm.search, group: nm.group,
       needsReview: notes.length > 0, notes, codes, candidates,
-      nameWords: nm.search === 'CoreONE' ? [] : nameWords(nm.name)
+      nameWords: unsure ? nameWords(nm.name) : [], nameUnsure: unsure
     };
   }
 
-  root.CLS = { parseLabel, SUPPLIERS, bestWord, nameWords };
+  root.CLS = { parseLabel, SUPPLIERS, bestWord, nameWords, nameLooksGood };
   if (typeof module !== 'undefined') module.exports = root.CLS;
 })(typeof window !== 'undefined' ? window : globalThis);
