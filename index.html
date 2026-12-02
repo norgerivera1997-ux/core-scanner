@@ -165,7 +165,7 @@ async function liveLoop() {
 function prepForOCR(src) {
   const cx = Math.round(src.width * 0.04), cy = Math.round(src.height * 0.04);
   const w = src.width - 2 * cx, h = src.height - 2 * cy;
-  const k = Math.min(2, 2600 / Math.max(w, h));
+  const k = Math.min(1, 1600 / Math.max(w, h));
   const c = document.createElement('canvas');
   c.width = Math.round(w * k); c.height = Math.round(h * k);
   const x = c.getContext('2d');
@@ -204,32 +204,49 @@ function readBarcodesJS(canvas) {
   return [...out];
 }
 
-$('shot').onclick = async () => {
-  const v = $('v'); if (!v.videoWidth) return;
-  paused = true;
-  $('shot').disabled = true; $('res').classList.add('hidden');
-  const c = grab(4000);
-  st('Leyendo códigos de barras…');
-  const codes = [...new Set([...recentCodes(), ...(await decode(c, true))])];
-  st('Leyendo el texto de la etiqueta…');
-  let text = '';
-  try { text = (await worker.recognize(prepForOCR(c))).data.text; } catch (e) {}
-  last = CLS.parseLabel(codes, text);
-  $('sup').value = last.supplierId || '';
-  $('trk').value = last.tracking; $('nm').value = last.search; $('wt').value = '';
+let scanId = 0;
+function fill(r, keepName) {
+  last = r;
+  $('sup').value = r.supplierId || '';
+  $('trk').value = r.tracking;
+  if (!keepName) $('nm').value = r.search;
   $('alts').innerHTML = '';
-  for (const alt of last.candidates.slice(0, 6)) {
+  for (const alt of r.candidates.slice(0, 6)) {
     const b = document.createElement('button'); b.type = 'button'; b.textContent = alt;
     b.onclick = () => { $('trk').value = alt; };
     $('alts').appendChild(b);
   }
-  $('notes').textContent = last.notes.join(' · ');
+}
+$('shot').onclick = async () => {
+  const v = $('v'); if (!v.videoWidth) return;
+  const id = ++scanId;
+  paused = true;
+  $('res').classList.add('hidden');
+  const c = grab(4000);
+  // el texto se empieza a leer de una vez, en paralelo
+  const ocr = worker.recognize(prepForOCR(c)).then(r => r.data.text).catch(() => '');
+  st('Leyendo códigos de barras…');
+  const codes = [...new Set([...recentCodes(), ...(await decode(c, true))])];
+  if (id !== scanId) return;
+  // mostrar ya el tracking; el nombre llega después
+  fill(CLS.parseLabel(codes, ''));
+  $('nm').value = ''; $('nm').placeholder = 'Leyendo nombre…'; $('wt').value = '';
+  $('notes').textContent = '';
   $('res').classList.remove('hidden');
+  if (last.tracking) $('wt').focus();
+  st('Escribe el peso. Leyendo el nombre…');
+  const text = await ocr;
+  if (id !== scanId) return;
+  const typed = $('nm').value.trim();
+  const trkEdited = $('trk').value !== last.tracking;
+  const trkNow = $('trk').value;
+  fill(CLS.parseLabel(codes, text), !!typed);
+  if (trkEdited) $('trk').value = trkNow;
+  $('nm').placeholder = '';
+  $('notes').textContent = last.notes.join(' · ');
   st(last.needsReview ? 'Revisa los datos y escribe el peso.' : 'Todo leído. Escribe el peso y toca Enviar.', last.needsReview ? 'warn' : 'good');
-  if (!last.needsReview) $('wt').focus();
-  $('shot').disabled = false;
 };
-function resetScan() { seen.clear(); paused = false; $('live').textContent = 'Buscando código de barras…'; $('live').classList.remove('ok'); }
+function resetScan() { scanId++; seen.clear(); paused = false; $('live').textContent = 'Buscando código de barras…'; $('live').classList.remove('ok'); }
 $('again').onclick = () => { $('res').classList.add('hidden'); resetScan(); st('Apunta y toca Escanear.'); };
 
 $('send').onclick = async () => {
