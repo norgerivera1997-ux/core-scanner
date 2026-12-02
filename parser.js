@@ -7,7 +7,7 @@
     'Lasership': 85, 'SwiftX': 1003, 'Ups': 33, 'USPS': 32, 'UniUni': 594,
     'SpeedX': 522, 'Veho': 521, 'ONTRAC': 7181
   };
-  const NOISE = /\b(AIR|OCEAN|SHIP\s*TO:?|TO:?|DELIVER\s*TO:?)\b/gi;
+  const NOISE = /\b(A[I1L|]R|[O0]C[E3]A[NM]|SHIP\s*TO:?|TO:?|DELIVER\s*TO:?)\b/gi;
 
   function clean(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
 
@@ -159,7 +159,23 @@
       if (name.length >= 3) return { group, name, search: name };
       return { group, name: '', search: '' };
     }
-    // 2) Sin grupo: la línea de nombre arriba de la dirección 10900 NW 146
+    // 2) Sin grupo: el nombre casi siempre va junto a OCEAN o AIR
+    //    (con las confusiones del OCR: 0CEAN, OCEAM, A1R, AlR…). Se ignoran servicios
+    //    como "NEXT DAY AIR" o "2DAY AIR" de UPS/FedEx.
+    const MODE_RE = /(?:^|[^A-Z])([O0]C[E3]A[NM]|A[I1lL|]R)(?=[^A-Z]|$)/i;
+    const SERVICE = /DAY|PRIORITY|EXPRESS|FEDEX|\bUPS\b|SAVER|WAYBILL|FREIGHT|INTL|INTERNATIONAL|AIRPORT|AIRWAY|CARGO/i;
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      const m = l.match(MODE_RE);
+      if (!m || SERVICE.test(l)) continue;
+      const at = l.toUpperCase().indexOf(m[1].toUpperCase());
+      const after = cleanName(l.slice(at + m[1].length));
+      const before = cleanName(l.slice(0, at));
+      let name = after.length >= before.length ? after : before;
+      if (name.length < 3 && lines[i + 1] && !/\d{3,}/.test(lines[i + 1])) name = cleanName(lines[i + 1]);
+      if (name.length >= 3) return { group: '', name, search: name };
+    }
+    // 3) La línea de nombre arriba de la dirección 10900 NW 146
     const i = lines.findIndex(l => /1[0O]9[0O][0O]|NW\s*14[6G]/i.test(l));
     for (let k = i - 1; k >= 0 && k >= i - 3; k--) {
       const l = cleanName(lines[k]);
