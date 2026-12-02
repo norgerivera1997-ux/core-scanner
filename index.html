@@ -143,7 +143,7 @@ $('again').onclick = () => { $('res').classList.add('hidden'); st('Apunta y toca
 $('send').onclick = async () => {
   const sel = $('sup');
   const msg = { v: 1, at: Date.now(), supplierId: sel.value, supplier: sel.options[sel.selectedIndex].text,
-    tracking: $('trk').value.trim(), search: $('nm').value.trim(), weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [] };
+    tracking: $('trk').value.trim(), search: $('nm').value.trim(), group: last ? last.group : '', weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [] };
   if (!msg.supplierId || !msg.tracking || !msg.search) { st('Falta el supplier, el tracking o el cliente.', 'err'); return; }
   if (!/^\d+(\.\d+)?$/.test(msg.weight)) { st('Escribe el peso.', 'err'); $('wt').focus(); return; }
   $('send').disabled = true;
