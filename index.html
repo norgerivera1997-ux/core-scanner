@@ -48,6 +48,8 @@ small{color:var(--mut)}
     <input id="trk">
     <label for="nm">Cliente (para buscar en Core Hub)</label>
     <input id="nm">
+    <label for="wt">Peso (lbs)</label>
+    <input id="wt" inputmode="decimal" placeholder="Ej: 2.5">
     <div id="notes" class="status warn"></div>
     <div class="row"><button id="again">Repetir</button><button class="main" id="send">Enviar a la PC</button></div>
   </div>
@@ -129,10 +131,11 @@ $('shot').onclick = async () => {
   try { text = (await worker.recognize(c)).data.text; } catch (e) {}
   last = CLS.parseLabel(codes, text);
   $('sup').value = last.supplierId || '';
-  $('trk').value = last.tracking; $('nm').value = last.search;
+  $('trk').value = last.tracking; $('nm').value = last.search; $('wt').value = '';
   $('notes').textContent = last.notes.join(' · ');
   $('res').classList.remove('hidden');
-  st(last.needsReview ? 'Revisa los datos antes de enviar.' : 'Todo leído. Toca Enviar.', last.needsReview ? 'warn' : 'good');
+  st(last.needsReview ? 'Revisa los datos y escribe el peso.' : 'Todo leído. Escribe el peso y toca Enviar.', last.needsReview ? 'warn' : 'good');
+  if (!last.needsReview) $('wt').focus();
   $('shot').disabled = false;
 };
 $('again').onclick = () => { $('res').classList.add('hidden'); st('Apunta y toca Escanear.'); };
@@ -140,8 +143,9 @@ $('again').onclick = () => { $('res').classList.add('hidden'); st('Apunta y toca
 $('send').onclick = async () => {
   const sel = $('sup');
   const msg = { v: 1, at: Date.now(), supplierId: sel.value, supplier: sel.options[sel.selectedIndex].text,
-    tracking: $('trk').value.trim(), search: $('nm').value.trim(), codes: last ? last.codes : [] };
+    tracking: $('trk').value.trim(), search: $('nm').value.trim(), weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [] };
   if (!msg.supplierId || !msg.tracking || !msg.search) { st('Falta el supplier, el tracking o el cliente.', 'err'); return; }
+  if (!/^\d+(\.\d+)?$/.test(msg.weight)) { st('Escribe el peso.', 'err'); $('wt').focus(); return; }
   $('send').disabled = true;
   try {
     const r = await fetch('https://ntfy.sh/cls-' + code, { method: 'POST', body: JSON.stringify(msg) });
