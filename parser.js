@@ -1,82 +1,172 @@
 // Core Logistic Scanner – reglas para leer etiquetas.
 // Entrada: lista de códigos de barras leídos + texto OCR de la etiqueta.
-// Salida: { supplier, supplierId, tracking, name, search, group, needsReview, notes }
+// Salida: { supplier, supplierId, tracking, name, search, group, needsReview, notes, candidates }
 (function (root) {
   const SUPPLIERS = {
     'Amazon.com': 9, 'Fedex': 12, 'DHL': 40, 'Walmart': 488, 'Gofo Express': 887,
     'Lasership': 85, 'SwiftX': 1003, 'Ups': 33, 'USPS': 32, 'UniUni': 594,
     'SpeedX': 522, 'Veho': 521, 'ONTRAC': 7181
   };
-  const GROUPS = ['PBM', 'DSR', 'GEO', 'JALEX'];
-  const NOISE = /\b(AIR|OCEAN|SHIP\s*TO:?|TO:?)\b/gi;
+  const NOISE = /\b(AIR|OCEAN|SHIP\s*TO:?|TO:?|DELIVER\s*TO:?)\b/gi;
 
   function clean(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
 
-  function findTracking(codes, text) {
-    const T = text.toUpperCase();
-    const all = codes.concat(T.split(/\s+/));
-    const one = (re) => { for (const c of codes) { const m = c.toUpperCase().replace(/\s/g, '').match(re); if (m) return m[0]; } const m = T.replace(/[ ]/g, '').match(re); return m ? m[0] : null; };
+  // El OCR confunde letras con números. Dentro de un número: O→0, I/L→1, S→5, B→8, Z→2, G→6.
+  function digits(s) {
+    return s.toUpperCase().replace(/\s/g, '')
+      .replace(/[OQD]/g, '0').replace(/[IL|!]/g, '1').replace(/S/g, '5')
+      .replace(/B/g, '8').replace(/Z/g, '2').replace(/G/g, '6');
+  }
+  const D = '[0-9OQDILSBZG|! ]'; // un "dígito" tal como lo puede leer el OCR
 
-    // Amazon: siempre empieza con TBA
-    let t = one(/TBA\d{9,14}/);
-    if (t) return { supplier: 'Amazon.com', tracking: t };
-    // GOFO: siempre empieza con GFUS
-    t = one(/GFUS\d{10,20}/);
-    if (t) return { supplier: 'Gofo Express', tracking: t };
-    // DHL: el número de WAYBILL
-    if (/DHL|WAYBILL/.test(T)) {
-      const m = T.match(/WAYBILL[:\s]*([\d ]{10,14})/);
-      if (m) return { supplier: 'DHL', tracking: m[1].replace(/\s/g, '') };
-      const b = codes.find(c => /^\d{10}$/.test(c));
-      if (b) return { supplier: 'DHL', tracking: b };
+  // ---------- 1) Códigos de barras (lo más confiable) ----------
+  function fromBarcodes(codes, T) {
+    // quitar separadores invisibles de PDF417 / MaxiCode
+    const C = codes.map(c => c.toUpperCase().replace(/[\s\x00-\x1f]/g, ''));
+    const find = re => { for (const c of C) { const m = c.match(re); if (m) return m[1] || m[0]; } return null; };
+    let t;
+    if ((t = find(/TBA\d{9,14}/))) return { supplier: 'Amazon.com', tracking: t };
+    if ((t = find(/GFUS\d{10,20}/))) return { supplier: 'Gofo Express', tracking: t };
+    if ((t = find(/1Z[A-Z0-9]{16}/))) return { supplier: 'Ups', tracking: t };
+    if ((t = find(/1LS[A-Z0-9]{10,20}/))) return { supplier: 'Lasership', tracking: t };
+    if ((t = find(/^UUS[A-Z0-9]{10,20}$/))) return { supplier: 'UniUni', tracking: t };
+    if ((t = find(/^D\d{14}$/))) return { supplier: /LASERSHIP/.test(T) ? 'Lasership' : 'ONTRAC', tracking: t };
+    // FedEx: código largo (22 que empieza con 96, o 32-34 dígitos) → los últimos 12
+    if ((t = find(/^(?:96\d{20}|\d{32,34})$/))) {
+      // si el TRK# del texto está dentro del código largo, ese es el bueno
+      const tx = T.replace(/[ \t]+/g, ' ').match(new RegExp('TRK\\W{0,3}(' + D + '{12,18})'));
+      const trk = tx ? digits(tx[1]).replace(/\D/g, '').slice(0, 12) : '';
+      if (trk.length === 12 && t.includes(trk)) return { supplier: 'Fedex', tracking: trk };
+      const twelve = C.find(c => /^\d{12}$/.test(c) && t.includes(c));
+      if (twelve) return { supplier: 'Fedex', tracking: twelve };
+      if (t.startsWith('96')) return { supplier: 'Fedex', tracking: t.slice(-12) };
+      return { supplier: 'Fedex', tracking: t.slice(-12), review: 'Revisa que el tracking sea el TRK#' };
+    }
+    // USPS: 420 + zip (+4) + número que empieza con 9, o el número solo
+    if ((t = find(/^420\d{5}(?:\d{4})?(9[1-5]\d{18,24})$/))) return { supplier: 'USPS', tracking: t };
+    if ((t = find(/^(9[2-5]\d{20,24})$/))) return { supplier: 'USPS', tracking: t };
+    // DHL: el Waybill es un código de 10 dígitos
+    if (/DHL|WAYBILL/.test(T) && (t = find(/^\d{10}$/))) return { supplier: 'DHL', tracking: t };
+    // FedEx: 12 dígitos sueltos si la etiqueta dice FedEx
+    if (/FEDEX|FED EX|TRK/.test(T) && (t = find(/^\d{12}$/))) return { supplier: 'Fedex', tracking: t };
+    // Swift: el que empieza con S (por confirmar)
+    if (/SWIFT/.test(T) && (t = find(/^S[A-Z0-9]{8,30}$/))) return { supplier: 'SwiftX', tracking: t, review: 'Revisa el tracking de SwiftX' };
+    return null;
+  }
+
+  // ---------- 2) Texto de la etiqueta (OCR) ----------
+  function fromText(T) {
+    const S = T.replace(/[ \t]+/g, ' ');
+    let m;
+    if ((m = S.match(new RegExp('T[B8]A(' + D + '{9,16})')))) {
+      const n = digits(m[1]).replace(/\D.*$/, '');
+      if (n.length >= 9) return { supplier: 'Amazon.com', tracking: 'TBA' + n.slice(0, 12), review: 'Tracking leído del texto, revísalo' };
+    }
+    if ((m = S.match(new RegExp('[G6]FU[S5](' + D + '{10,22})')))) {
+      const n = digits(m[1]).replace(/\D.*$/, '');
+      if (n.length >= 10) return { supplier: 'Gofo Express', tracking: 'GFUS' + n, review: 'Tracking leído del texto, revísalo' };
+    }
+    if ((m = S.match(/\b1Z ?([A-Z0-9 ]{16,22})/))) {
+      const n = m[1].replace(/\s/g, '').slice(0, 16);
+      if (n.length === 16) return { supplier: 'Ups', tracking: '1Z' + n, review: 'Tracking leído del texto, revísalo' };
+    }
+    if (/DHL|WAYBILL/.test(S)) {
+      if ((m = S.match(new RegExp('WAYB[I1L]LL[^0-9OQDILSBZG]{0,6}(' + D + '{10,16})')))) {
+        const n = digits(m[1]).replace(/\D/g, '');
+        if (n.length >= 10) return { supplier: 'DHL', tracking: n.slice(0, 10), review: 'Waybill leído del texto, revísalo' };
+      }
       return { supplier: 'DHL', tracking: '', review: 'No encontré el Waybill' };
     }
-    // FedEx: código largo que empieza con 96 → últimos 12 dígitos; o TRK#
-    const fx = codes.find(c => /^96\d{20,32}$/.test(c));
-    if (fx) return { supplier: 'Fedex', tracking: fx.slice(-12) };
-    const trk = T.match(/TRK#?\s*([\d ]{12,16})/);
-    if (trk || /FEDEX/.test(T)) {
-      if (trk) return { supplier: 'Fedex', tracking: trk[1].replace(/\s/g, '').slice(-12) };
-      const b = codes.find(c => /^\d{12}$/.test(c));
-      return { supplier: 'Fedex', tracking: b || '', review: b ? null : 'No encontré el número de FedEx' };
+    if ((m = S.match(new RegExp('TRK\\W{0,3}(' + D + '{12,18})')))) {
+      const n = digits(m[1]).replace(/\D/g, '');
+      if (n.length >= 12) return { supplier: 'Fedex', tracking: n.slice(0, 12), review: 'Tracking leído del texto, revísalo' };
     }
-    // LaserShip: suele empezar con 1LS
-    t = one(/1LS[A-Z0-9]{10,20}/);
-    if (t || /LASERSHIP|LSO\b/.test(T)) return { supplier: 'Lasership', tracking: t || '', review: t ? 'Revisa el tracking de LaserShip' : 'No encontré el tracking de LaserShip' };
-    // SwiftX
-    if (/SWIFTX|SWIFT X/.test(T)) return { supplier: 'SwiftX', tracking: codes[0] || '', review: 'Revisa el tracking de SwiftX' };
-    // UPS
-    t = one(/1Z[A-Z0-9]{16}/);
-    if (t) return { supplier: 'Ups', tracking: t };
+    if ((m = S.match(new RegExp('\\b1L[S5](' + D + '{8,20})')))) {
+      return { supplier: 'Lasership', tracking: '1LS' + digits(m[1]), review: 'Tracking leído del texto, revísalo' };
+    }
+    if ((m = S.match(new RegExp('USPS[^\\n]{0,25}?(9[1-5]' + D + '{18,30})')))) {
+      const n = digits(m[1]).replace(/\D/g, '');
+      if (n.length >= 20) return { supplier: 'USPS', tracking: n.slice(0, 22), review: 'Tracking leído del texto, revísalo' };
+    }
+    return null;
+  }
+
+  // ---------- 3) Solo el nombre del transportista ----------
+  function supplierByWords(T) {
+    if (/AMAZON|PRIME/.test(T)) return 'Amazon.com';
+    if (/FEDEX|FED EX/.test(T)) return 'Fedex';
+    if (/\bUPS\b|UNITED PARCEL/.test(T)) return 'Ups';
+    if (/USPS|POSTAL SERVICE|PRIORITY MAIL|GROUND ADVANTAGE/.test(T)) return 'USPS';
+    if (/\bDHL\b/.test(T)) return 'DHL';
+    if (/GOFO/.test(T)) return 'Gofo Express';
+    if (/LASERSHIP/.test(T)) return 'Lasership';
+    if (/ONTRAC/.test(T)) return 'ONTRAC';
+    if (/SWIFT/.test(T)) return 'SwiftX';
+    if (/UNIUNI/.test(T)) return 'UniUni';
+    if (/SPEEDX/.test(T)) return 'SpeedX';
+    if (/\bVEHO\b/.test(T)) return 'Veho';
+    return '';
+  }
+
+  function findTracking(codes, text) {
+    const T = text.toUpperCase();
     // Walmart: etiqueta de bolsa con Trip / AMBIENT / W+ → "delivery by Walmart"
-    if (/TRIP[:\s]*\d+|AMBIENT|CHILLED|FROZEN|\bW\+/.test(T) || codes.some(c => /^2000\d{12,}$/.test(c))) {
-      return { supplier: 'Walmart', tracking: 'delivery by Walmart' };
-    }
-    return { supplier: '', tracking: codes[0] || '', review: 'No reconocí el transportista' };
+    const walmart = /TRIP[:\s]*\d+|AMBIENT|CHILLED|FROZEN|\bW\+|WALMART/.test(T) || codes.some(c => /^2000\d{12,}$/.test(c));
+    const b = fromBarcodes(codes, T);
+    if (b) return b;
+    if (walmart && !/FEDEX|\bUPS\b|AMAZON|USPS|DHL|GOFO/.test(T)) return { supplier: 'Walmart', tracking: 'delivery by Walmart' };
+    const t = fromText(T);
+    if (t) return t;
+    const sup = supplierByWords(T);
+    const guess = codes.find(c => c.length >= 10 && c.length <= 30) || '';
+    if (sup) return { supplier: sup, tracking: guess, review: guess ? 'Revisa el tracking' : 'No encontré el tracking' };
+    return { supplier: '', tracking: guess, review: 'No reconocí el transportista' };
+  }
+
+  // ---------- Nombre del cliente ----------
+  // Grupos con las confusiones típicas del OCR. Deben ir separados de letras normales
+  // (para que "GEORGE" no cuente como GEO), salvo que les sigan OCEAN/AIR/CORE pegados (Walmart).
+  const GROUP_RE = /(?:^|[^A-Z])(P[B8]M|D[S5]R|[G6][E3][O0]|J[A4]L[E3]X|JLX)(?=OCEAN|AIR|CORE|[^A-Z]|$)/i;
+  function normGroup(g) {
+    g = g.toUpperCase();
+    if (/^P/.test(g)) return 'PBM';
+    if (/^D/.test(g)) return 'DSR';
+    if (/^[G6]/.test(g)) return 'GEO';
+    return 'JALEX';
+  }
+  function cleanName(s) {
+    s = clean(s.replace(NOISE, ' ').replace(/[^A-Za-zÀ-ÿ' .\-]/g, ' '));
+    // quitar letras sueltas de basura al inicio y al final
+    s = s.replace(/^([A-Za-z][ .\-]+)+/, '').replace(/([ .\-]+[A-Za-z])+$/, '');
+    return clean(s.replace(/^[.\-' ]+|[.\-' ]+$/g, ''));
   }
 
   function findName(text) {
     const lines = text.split(/\n/).map(clean).filter(Boolean);
-    // 1) Línea con el grupo (PBM, DSR, GEO, JALEX)
-    const gre = new RegExp('\\b(' + GROUPS.join('|') + ')', 'i');
-    for (const l of lines) {
-      const m = l.match(gre);
+    // 1) Línea con el grupo (PBM, DSR, GEO, JALEX/JLX)
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      const m = l.match(GROUP_RE);
       if (!m) continue;
-      const group = m[1].toUpperCase();
-      let rest = l.slice(l.toUpperCase().indexOf(group) + group.length);
+      const group = normGroup(m[1]);
+      const at = l.toUpperCase().indexOf(m[1].toUpperCase());
+      let rest = l.slice(at + m[1].length);
       // Walmart pega todo: PBMOCEANCOREO → CoreONE
       if (/^\s*(OCEAN|AIR)?\s*CORE\s*(O|ONE|0)\b/i.test(rest)) return { group, name: 'CoreONE', search: 'CoreONE' };
-      rest = clean(rest.replace(NOISE, ' ').replace(/[^A-Za-zÀ-ÿ' .\-]/g, ' '));
-      if (rest.length >= 3) return { group, name: rest, search: rest };
+      let name = cleanName(rest);
+      if (name.length < 3) name = cleanName(l.slice(0, at));                 // nombre antes del grupo
+      if (name.length < 3 && lines[i + 1] && !/\d{3,}/.test(lines[i + 1])) name = cleanName(lines[i + 1]); // en la línea de abajo
+      if (name.length >= 3) return { group, name, search: name };
+      return { group, name: '', search: '' };
     }
     // 2) Sin grupo: la línea de nombre arriba de la dirección 10900 NW 146
-    const i = lines.findIndex(l => /10900/.test(l));
+    const i = lines.findIndex(l => /1[0O]9[0O][0O]|NW\s*14[6G]/i.test(l));
     for (let k = i - 1; k >= 0 && k >= i - 3; k--) {
-      const l = clean(lines[k].replace(NOISE, ' ').replace(/[^A-Za-zÀ-ÿ' .\-]/g, ' '));
-      if (l.length >= 4 && !/FROM|SHIP DATE|BILL|LLC|INC\b/i.test(l)) {
-        // FedEx: "parveen gayadien" + "Beautify by Nalany" → la primera línea después de TO
+      const l = cleanName(lines[k]);
+      if (l.length >= 4 && !/FROM|SHIP DATE|BILL|LLC|INC\b|SUITE|STE\b/i.test(l)) {
+        // FedEx: la primera línea después de TO
         const toIdx = lines.findIndex(x => /^TO\b/i.test(x));
-        const pick = toIdx >= 0 && toIdx < i ? clean(lines[toIdx].replace(/^TO\b/i, '').replace(/[^A-Za-zÀ-ÿ' .\-]/g, ' ')) || l : l;
+        const pick = toIdx >= 0 && toIdx < i ? cleanName(lines[toIdx].replace(/^TO\b/i, '')) || l : l;
         return { group: '', name: pick, search: pick };
       }
     }
@@ -84,17 +174,19 @@
   }
 
   function parseLabel(codes, text) {
-    codes = (codes || []).map(c => String(c).trim()).filter(Boolean);
+    codes = [...new Set((codes || []).map(c => String(c).trim()).filter(Boolean))];
     text = text || '';
     const tr = findTracking(codes, text);
     const nm = findName(text);
     const notes = [];
     if (tr.review) notes.push(tr.review);
     if (!nm.search) notes.push('No encontré el nombre del cliente');
+    // otros códigos que podrían ser el tracking, para elegir con un toque
+    const candidates = codes.filter(c => c !== tr.tracking && c.length >= 8 && c.length <= 40);
     return {
       supplier: tr.supplier, supplierId: SUPPLIERS[tr.supplier] || null,
       tracking: tr.tracking, name: nm.name, search: nm.search, group: nm.group,
-      needsReview: notes.length > 0, notes, codes
+      needsReview: notes.length > 0, notes, codes, candidates
     };
   }
 
