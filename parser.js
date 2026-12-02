@@ -232,15 +232,62 @@
       && !/[a-z][A-Z]/.test(w));                         // mayúsculas en medio = basura
   }
 
+  // ---------- Nombre + apellido limpios ----------
+  // Del texto leído saca solo las palabras que parecen nombre o apellido y descarta
+  // la basura (OCEAN, AIR, grupo, letras sueltas, CORE, palabras ilegibles…).
+  // Devuelve el tramo seguido más largo de palabras buenas: "Juan Perez", "Maria De La Cruz".
+  const JUNK = /^(OCEAN|OCEAM|0CEAN|AIR|A1R|PBM|DSR|GEO|JALEX|JLX|CORE|COREO|COREONE|ONE|MR|MRS|MS|SR|SRA|TO|ATTN|SHIP|DELIVER|MIAMI|DORAL|FL|NW|SUITE|STE|APT|UNIT|LLC|INC|CORP|USA|US|BOX|PO|RECIPIENT|NAME|CUSTOMER|CLIENTE)$/i;
+  const PARTICLE = /^(DE|DEL|LA|LAS|LOS|DA|DO|DOS|DI|VAN|VON|Y|E|MC|MAC|SAN|ST|[A-Z])$/i;
+  // (las partículas y las iniciales se quedan solo entre dos palabras buenas y no cuentan como nombre)
+  function goodNameWord(w) {
+    if (JUNK.test(w)) return false;
+    if (!/^[A-Za-zÀ-ÿ'\-]{2,15}$/.test(w)) return false;
+    if (w.replace(/['\-]/g, '').length < 2) return false;
+    if (!/[aeiouyáéíóúAEIOUYÁÉÍÓÚ]/.test(w)) return false;            // sin vocales = basura
+    if (/[bcdfghjklmnpqrstvwxz]{4,}/i.test(w)) return false;           // 4 consonantes seguidas
+    if (/([A-Za-z])\1\1/.test(w)) return false;                        // misma letra 3 veces
+    if (/[a-z][A-Z]/.test(w.replace(/^(Mc|Mac|O')/, ''))) return false; // mayúsculas en medio
+    if (w.length === 2 && !/^(AL|EL|LI|LU|WU|NG|YU|JO|BO|ED|AN|OH|OK|LE)$/i.test(w)) return false;
+    return true;
+  }
+  function fullNameFrom(name) {
+    // una inicial con punto ("Jose A. Rodriguez") se queda dentro del nombre
+    const ws = clean((name || '').replace(/\b([A-Za-z])\./g, '$1§').replace(/[.,]/g, ' '))
+      .split(/\s+/).filter(Boolean).map(w => /^[A-Za-z]§$/.test(w) ? w.charAt(0).toUpperCase() : w.replace(/§/g, ''));
+    let best = [], cur = [];
+    const flush = () => {
+      while (cur.length && PARTICLE.test(cur[cur.length - 1])) cur.pop(); // no terminar en "De"
+      const real = cur.filter(w => !PARTICLE.test(w)).length;
+      const bestReal = best.filter(w => !PARTICLE.test(w)).length;
+      if (real > bestReal) best = cur.slice();
+      cur = [];
+    };
+    for (const w of ws) {
+      if (PARTICLE.test(w)) { if (cur.length) cur.push(w); continue; }  // "De La" solo dentro del nombre
+      if (goodNameWord(w)) cur.push(w); else flush();
+    }
+    flush();
+    // máximo 4 palabras reales (nombre, segundo nombre, dos apellidos)
+    let real = 0; const out = [];
+    for (const w of best) { if (!PARTICLE.test(w) && ++real > 4) break; out.push(w); }
+    while (out.length && PARTICLE.test(out[out.length - 1])) out.pop();
+    const cap = w => PARTICLE.test(w) ? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()
+      : w.split(/(['\-])/).map(p => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase()).join('');
+    return { words: out.map(cap), real: Math.min(real, 4) };
+  }
+
   function parseLabel(codes, text) {
     codes = [...new Set((codes || []).map(c => String(c).trim()).filter(Boolean))];
     text = text || '';
     const tr = findTracking(codes, text);
     const nm = findName(text);
-    // Si el nombre se leyó bien se manda completo; si no, una sola palabra para elegir en la PC.
+    // Si se reconoce nombre + apellido se manda solo eso (sin basura alrededor);
+    // si no, una sola palabra para elegir el cliente en la PC.
     let unsure = false;
-    if (nm.search && nm.search !== 'CoreONE' && !nameLooksGood(nm.search)) {
-      nm.search = bestWord(nm.search) || nm.search; unsure = true;
+    if (nm.search && nm.search !== 'CoreONE') {
+      const fn = fullNameFrom(nm.search);
+      if (fn.real >= 2) { nm.search = fn.words.join(' '); nm.name = nm.search; }
+      else { nm.search = bestWord(nm.search) || nm.search; unsure = true; }
     }
     const notes = [];
     if (tr.review) notes.push(tr.review);
@@ -256,6 +303,6 @@
     };
   }
 
-  root.CLS = { parseLabel, SUPPLIERS, bestWord, nameWords, nameLooksGood };
+  root.CLS = { parseLabel, SUPPLIERS, bestWord, nameWords, nameLooksGood, fullNameFrom };
   if (typeof module !== 'undefined') module.exports = root.CLS;
 })(typeof window !== 'undefined' ? window : globalThis);
