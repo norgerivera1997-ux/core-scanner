@@ -43,7 +43,7 @@ function agentGroup(a) {
   if (u.includes('SHIPME') || u === 'JALEX') return 'JALEX';
   if (u.startsWith('DSR') || ['RIO', 'ZNGVUNLIMITED', 'WISH', 'PRIMEIMPORTS', 'LBA'].includes(u)) return 'DSR';
   if (['TARGETLOGISTICSINC', 'BERBICE', 'PARIKA', 'LEDESTIN', 'ECCLES'].includes(u)) return 'GEO';
-  if (['CORENV', 'COREONENV', 'MANDOSTEFFIE', 'ALPHAXELLIGENTNV', 'CCCGROUPINC'].includes(u) || u.startsWith('FERNANDES')) return 'PBM';
+  if (['CORENV', 'COREONENV', 'MANDOSTEFFIE', 'ALPHAXELLIGENTNV', 'CCCGROUPINC'].includes(u) || u.startsWith('FERNANDES') || u.startsWith('FUTURETRADING')) return 'PBM';
   return '';
 }
 // quita los códigos de agente que Core Hub pega al nombre (GEO5153, BB, PRK, LED, LBA, ZIN…)
@@ -63,7 +63,7 @@ function buildKnown() {
       const k = n.toLowerCase(), g = agentGroup(agent);
       if (seen.has(k)) { if (seen.get(k) !== g) seen.set(k, '?'); continue; } // mismo nombre en dos grupos: no adivinar
       seen.set(k, g); names.push(n);
-      if (/^FERNANDES/i.test(String(agent).trim())) knownFis.add(k);   // FIS: descripción a mano
+      if (/^(FERNANDES|FUTURE\s*TRADING)/i.test(String(agent).trim())) knownFis.add(k);   // FIS y FT: descripción a mano
     }
   }
   knownNames = names; knownFis = new Set([...knownFis].filter(k => seen.has(k)));
@@ -355,7 +355,7 @@ async function fill(tab, scan, chosen) {
   const listG = scan.listGroup ? (scan.listGroup === 'PBM' ? 'PBM' : 'PE') : '';
   const group = forced || listG || groupOf(cust && cust.name) || groupOf(scanText(scan));
   // FIS (Fernandes Industrial Services, de PBM): la descripción la escribe el que escanea; sin ella no se publica
-  const fisPkg = !!(scan.fis || scan.listFis || (cust && /(^|\s)F[I1]S(\s|$)/i.test(cust.name || '')));
+  const fisPkg = !!(scan.fis || scan.listFis || (cust && /(^|\s)(F[I1]S|FT)(\s|$)/i.test(cust.name || '')));
   const desc = fisPkg ? String((scan.fis && scan.description) || '').trim() : (DESC[group] || '');
 
   const [{ result: outcome }] = await chrome.scripting.executeScript({
@@ -425,7 +425,7 @@ async function fill(tab, scan, chosen) {
   const msg = {
     published: 'Publicado. Imprimiendo…',
     weight: 'Escribe el peso y dale a Publish.',
-    nodesc: fisPkg ? '<span class="warn">Paquete FIS: no publiqué. Escribe la Description del paquete en Core Hub y dale a Publish.</span>' : '<span class="warn">No publiqué: falta la Description (no supe el grupo). Elígela y dale a Publish.</span>',
+    nodesc: fisPkg ? '<span class="warn">Paquete FIS / FT: no publiqué. Escribe la Description del paquete en Core Hub y dale a Publish.</span>' : '<span class="warn">No publiqué: falta la Description (no supe el grupo). Elígela y dale a Publish.</span>',
     nocustomer: '<span class="warn">Elige el cliente en Core Hub, revisa la Description y dale a Publish.</span>',
   }[outcome] || 'Revisa y dale a Publish.';
   $('cur').innerHTML = `<span class="ok">Listo:</span> ${esc(cust ? cust.name : '(sin cliente)')} · ${esc(scan.supplier)} · ${esc(scan.tracking)}${scan.weight ? ' · ' + esc(scan.weight) + ' lbs' : ''}${desc ? ' · ' + esc(desc) : ''}<br>${msg}`;
