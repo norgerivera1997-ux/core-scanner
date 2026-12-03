@@ -468,10 +468,10 @@
       if (g) nm.group = normGroup(g[1]);
     }
     const notes = [];
-    // DSR: en Core Hub los nombres están al revés ("Carlos Choice" → "Choice Carlos").
-    // Se pasa el primer nombre al final. Si salió de la lista de clientes conocidos,
-    // ya está escrito como en el sistema y no se toca.
-    if (nm.group === 'DSR' && !knownHit && !unsure && nm.search && nm.search.split(' ').length >= 2) {
+    // En Core Hub muchos nombres están al revés ("Carlos Choice" → "Choice Carlos"), en todos los grupos.
+    // Se pasa el primer nombre al final; el orden de la etiqueta queda como opción.
+    // Si salió de la lista de clientes conocidos, ya está escrito como en el sistema y no se toca.
+    if (!knownHit && !unsure && nm.search && nm.search.split(' ').length >= 2) {
       const ws = nm.search.split(' ');
       const flipped = ws.slice(1).concat(ws[0]).join(' ');
       const oi = options.indexOf(nm.search); if (oi >= 0) options.splice(oi, 1);
