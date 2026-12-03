@@ -454,10 +454,11 @@ $('send').onclick = async () => {
   const description = g === 'PBM' ? 'General Cargo' : ['DSR', 'GEO', 'JALEX'].includes(g) ? 'Personal Effects' : '';
   const msg = { v: 1, at: Date.now(), supplierId: sel.value, supplier: sel.options[sel.selectedIndex].text,
     tracking: $('trk').value.trim(), search, fullName: last ? (CLS.stripGroups || (x => x))(last.name) : '', pickOnPC: !!(last && last.nameUnsure), group: g,
-    description, msGroup: isMS, fallbackClient: last ? (last.fallbackClient || '') : '', weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [] };
+    description, cands: last ? [last.search, ...(last.nameOptions || [])].filter(Boolean).slice(0, 6) : [], msGroup: isMS, fallbackClient: last ? (last.fallbackClient || '') : '', weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [] };
   if (!msg.supplierId || !msg.tracking || !msg.search) { st('Falta el supplier, el tracking o el cliente.', 'err'); return; }
   // Nunca se envía un paquete sin descripción
-  if (!msg.description) { st('Toca el grupo (PBM, DSR, GEO o JALEX) para que se ponga la descripción.', 'err'); return; }
+  // Sin grupo se envía igual: la PC lo pone según el cliente, y si no lo sabe no publica
+  const noGroup = !msg.description;
   if (g !== group) { group = g; drawGroups(); }
   if (!/^\d+(\.\d+)?$/.test(msg.weight)) { st('Escribe el peso.', 'err'); $('wt').focus(); return; }
   $('send').disabled = true;
@@ -465,7 +466,7 @@ $('send').onclick = async () => {
     const r = await fetch('https://ntfy.sh/cls-' + code, { method: 'POST', body: JSON.stringify(msg) });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     learnName(msg.search);
-    st('Enviado a la PC ✓', 'good'); $('res').classList.add('hidden'); resetScan();
+    st(noGroup ? 'Enviado ✓ (sin grupo: la PC lo pone según el cliente)' : 'Enviado a la PC ✓', 'good'); $('res').classList.add('hidden'); resetScan();
   } catch (e) { st('No se pudo enviar: ' + e.message, 'err'); }
   $('send').disabled = false;
 };

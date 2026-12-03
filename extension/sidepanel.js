@@ -32,6 +32,130 @@ function isOrion(scan) {
   return [...ORION_FIJOS, ...orion].some(n => { const w = words(n); return w.length >= 2 && w.every(x => have.has(x)); });
 }
 
+
+// ---- Lista de clientes de Core Hub ----
+// La extensión la descarga sola de la sección Customers (con la sesión abierta en Core Hub)
+// y con ella corrige el nombre que leyó el iPhone y pone el grupo según el agente del cliente.
+// Así ningún teléfono necesita configurarse: todo vive en la PC.
+let clientRows = [], clientsAt = 0, knownNames = [], knownGroups = {}, syncing = false;
+function agentGroup(a) {
+  const u = up(a).replace(/[^A-Z]/g, '');
+  if (u.includes('SHIPME') || u === 'JALEX') return 'JALEX';
+  if (u.startsWith('DSR') || ['RIO', 'ZNGVUNLIMITED', 'WISH', 'PRIMEIMPORTS', 'LBA'].includes(u)) return 'DSR';
+  if (['TARGETLOGISTICSINC', 'BERBICE', 'PARIKA', 'LEDESTIN', 'ECCLES'].includes(u)) return 'GEO';
+  if (['CORENV', 'COREONENV', 'MANDOSTEFFIE', 'ALPHAXELLIGENTNV'].includes(u)) return 'PBM';
+  return '';
+}
+// quita los códigos de agente que Core Hub pega al nombre (GEO5153, BB, PRK, LED, LBA, ZIN…)
+const CODES = '(?:BB|GEO\\d*|GE\\d+|PRK|LED|ECC|FIZ|LBA|WISH|RIO|ZIN|XYM|PRM|NCM|PHAN|TSC|WIGI|EIS|ACE|VD|TCC|ONE\\d+|\\d+)';
+const RE_HEAD = new RegExp('^' + CODES + '\\b[\\s\\-:]*'), RE_TAIL = new RegExp('[\\s\\-:]*\\b' + CODES + '$');
+function cleanClient(n) {
+  n = String(n || '').replace(/\s+/g, ' ').trim();
+  for (let i = 0; i < 2; i++) n = n.replace(RE_HEAD, '').replace(RE_TAIL, '').trim();
+  return CLS.stripGroups(n);
+}
+function buildKnown() {
+  const names = [], seen = new Map();
+  for (const [, agent, raw] of clientRows) {
+    for (const part of String(raw).split(/\s*\/\s*/)) {
+      const n = cleanClient(part);
+      if (n.split(' ').length < 2 || /test|proxi|unknown/i.test(n)) continue;
+      const k = n.toLowerCase(), g = agentGroup(agent);
+      if (seen.has(k)) { if (seen.get(k) !== g) seen.set(k, '?'); continue; } // mismo nombre en dos grupos: no adivinar
+      seen.set(k, g); names.push(n);
+    }
+  }
+  knownNames = names;
+  knownGroups = {};
+  for (const [k, g] of seen) if (g && g !== '?') knownGroups[k] = g;
+}
+function renderClients(msg) {
+  $('cln').textContent = clientRows.length ? `(${clientRows.length.toLocaleString()})` : '';
+  const ago = clientsAt ? Math.round((Date.now() - clientsAt) / 60000) : 0;
+  $('clst').innerHTML = msg || (clientRows.length
+    ? `Actualizada ${ago < 60 ? 'hace ' + ago + ' min' : ago < 1440 ? 'hace ' + Math.round(ago / 60) + ' h' : 'hace ' + Math.round(ago / 1440) + ' días'}.`
+    : 'Todavía no hay lista. Abre Core Hub con tu sesión y toca "Actualizar lista".');
+}
+// Lee páginas de Customers desde una pestaña de Core Hub (con tu sesión)
+async function fetchPages(tab, pages) {
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId: tab.id }, args: [pages],
+    func: async (pages) => {
+      let maxPage = 0, i = 0, login = false;
+      const res = {};
+      const one = async p => {
+        const r = await fetch('/admin/customers?customers-tablePage=' + p, { credentials: 'include' });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        if (/\/login/.test(r.url)) { login = true; return []; }
+        const d = new DOMParser().parseFromString(await r.text(), 'text/html');
+        for (const b of d.querySelectorAll('[wire\\:click^="gotoPage"]')) { const n = +b.textContent.trim(); if (n > maxPage) maxPage = n; }
+        const rows = [];
+        for (const tr of d.querySelectorAll('tbody tr')) {
+          const td = tr.children; if (td.length < 3) continue;
+          const code = td[0].textContent.trim(); if (!/^\d+$/.test(code)) continue;
+          rows.push([+code, td[1].textContent.trim().replace(/\s+/g, ' '), (td[2].querySelector('a.text-primary') || td[2]).textContent.trim().replace(/\s+/g, ' ')]);
+        }
+        return rows;
+      };
+      const w = async () => { while (i < pages.length) { const p = pages[i++]; for (let a = 0; a < 3; a++) { try { res[p] = await one(p); break; } catch (e) {} } } };
+      await Promise.all([w(), w(), w(), w()]);
+      return { res, maxPage, login };
+    }
+  });
+  return result;
+}
+// full = toda la lista; si no, solo los clientes nuevos (salen primero en la página 1)
+async function syncClients(full) {
+  if (syncing) return;
+  const tabs = await chrome.tabs.query({ url: 'https://corehub.biz/admin/*' });
+  const tab = tabs.find(t => t.status === 'complete' && !/\/login/.test(t.url));
+  if (!tab) { renderClients(clientRows.length ? '' : '<span class="warn">Abre Core Hub (con tu sesión) para descargar la lista.</span>'); return; }
+  syncing = true;
+  try {
+    full = full || !clientRows.length;
+    const byCode = new Map(clientRows.map(r => [r[0], r]));
+    const first = await fetchPages(tab, [1]);
+    if (first.login || !first.res[1] || !first.res[1].length) { renderClients('<span class="warn">Inicia sesión en Core Hub para actualizar la lista.</span>'); return; }
+    const max = first.maxPage || 1;
+    let got = first.res[1];
+    if (full) {
+      for (let p = 2; p <= max + 3; p += 40) {
+        renderClients(`Descargando clientes… ${Math.min(100, Math.round(p / max * 100))}%`);
+        const pages = []; for (let k = p; k < p + 40 && k <= max + 3; k++) pages.push(k);
+        const r = await fetchPages(tab, pages);
+        if (r.login) { renderClients('<span class="warn">Se cerró la sesión de Core Hub.</span>'); return; }
+        for (const k of pages) got = got.concat(r.res[k] || []);
+      }
+      byCode.clear();
+    } else {
+      // nuevos: seguir páginas hasta encontrar una sin clientes nuevos
+      for (let p = 2; p <= max && got.some(r => !byCode.has(r[0])); p++) {
+        const r = await fetchPages(tab, [p]);
+        const rows = r.res[p] || []; got = got.concat(rows);
+        if (!rows.some(x => !byCode.has(x[0]))) break;
+      }
+    }
+    for (const r of got) byCode.set(r[0], r);
+    clientRows = [...byCode.values()].sort((a, b) => b[0] - a[0]);
+    clientsAt = Date.now();
+    await chrome.storage.local.set({ clientRows, clientsAt });
+    buildKnown(); renderClients();
+  } catch (x) {
+    renderClients(`<span class="err">No pude actualizar la lista: ${esc(x.message)}</span>`);
+  } finally { syncing = false; }
+}
+$('clsync').onclick = () => syncClients(true);
+// Corrige el nombre con la lista: solo si un cliente coincide claramente
+function fromList(scan) {
+  if (!knownNames.length) return null;
+  const text = [scan.search, scan.fullName, ...(scan.cands || [])].filter(Boolean).join('\n');
+  const kn = CLS.matchKnown(text, knownNames);
+  if (!kn.length) return null;
+  const top = kn[0], second = kn[1];
+  if (!top.all || (second && second.all && second.dist <= top.dist)) return null;
+  return { name: top.name, group: knownGroups[top.name.toLowerCase()] || '' };
+}
+
 function newCode() {
   const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const r = crypto.getRandomValues(new Uint8Array(10));
@@ -39,7 +163,8 @@ function newCode() {
 }
 
 async function init() {
-  const s = await chrome.storage.local.get(['code', 'queue', 'printerOk', 'printerName', 'orion']);
+  const s = await chrome.storage.local.get(['code', 'queue', 'printerOk', 'printerName', 'orion', 'clientRows', 'clientsAt']);
+  clientRows = s.clientRows || []; clientsAt = s.clientsAt || 0; buildKnown(); renderClients();
   printerOk = !!s.printerOk; printerName = s.printerName || '';
   orion = s.orion || [];
   $('orion').value = orion.join('\n'); $('on').textContent = orion.length ? `(${orion.length})` : '';
@@ -51,6 +176,9 @@ async function init() {
   renderQueue();
   connect();
   setInterval(tick, 1500);
+  // lista de clientes: completa si no hay, y cada 6 h los clientes nuevos
+  const autoSync = () => { if (!clientRows.length || Date.now() - clientsAt > 6 * 3600e3) syncClients(false); else renderClients(); };
+  setTimeout(autoSync, 3000); setInterval(autoSync, 10 * 60e3);
 }
 
 $('osave').onclick = async () => {
@@ -198,12 +326,17 @@ function showPicker(tab, scan, list, msg) {
 async function fill(tab, scan, chosen) {
   $('pick').innerHTML = '';
   let cust = chosen, forced = '';
+  // si elegiste un cliente a mano, el grupo es el de ese cliente en la lista
+  if (chosen) scan.listGroup = knownGroups[cleanClient(chosen.name).toLowerCase()] || '';
   if (cust === undefined) {
     if (isOrion(scan)) {
       $('cur').innerHTML = `<b>${esc(scan.search)}</b> es de Orion Services. Buscando…`;
       cust = await findNamed(tab, ORION_CUSTOMER); forced = 'PE';
       if (!cust) return showPicker(tab, scan, [], `<span class="err">No encontré "${ORION_CUSTOMER}" en Core Hub.</span>`);
     } else {
+      // nombre y grupo según la lista de clientes de Core Hub
+      const hit = fromList(scan);
+      if (hit) { scan.search = hit.name; if (hit.group) scan.listGroup = hit.group; }
       $('cur').innerHTML = `Buscando <b>${esc(scan.search)}</b> en Core Hub…`;
       const { list, exact } = await findCustomers(tab, scan.search);
       if (exact && list.length === 1) cust = list[0]; // un solo cliente con el nombre completo: se elige solo
@@ -218,7 +351,8 @@ async function fill(tab, scan, chosen) {
     }
   }
   if (cust && cust.name && cust.name.toUpperCase().includes('STEFFIE')) forced = forced || 'PBM';
-  const group = groupOf(cust && cust.name) || forced || groupOf(scanText(scan));
+  const listG = scan.listGroup ? (scan.listGroup === 'PBM' ? 'PBM' : 'PE') : '';
+  const group = forced || listG || groupOf(cust && cust.name) || groupOf(scanText(scan));
   const desc = DESC[group] || '';
 
   const [{ result: outcome }] = await chrome.scripting.executeScript({
