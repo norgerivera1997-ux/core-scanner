@@ -367,7 +367,7 @@
   // El grupo (PBM, DSR, GEO, JALEX/JLX, MS) y OCEAN/AIR a veces vienen dentro del nombre:
   // "Avinash Harpal PBM", "Juan GEO Perez", "PBMAIR Juan Perez", "HarpalPBM".
   // El grupo se detecta aparte; al nombre del cliente solo le queda nombre y apellido.
-  const G_ALL = 'P[B8]M|D[S5]R|[G6][E3][O0]|J[A4]L[E3]X|JLX|F[I1][S5Z]|CCC|FT|M[S5]';
+  const G_ALL = 'P[B8]M|D[S5]R|[G6][E3][O0]|J[A4]L[E3]X|JLX|F[I1]S|CCC|FT|M[S5]';
   const G_SAFE = 'P[B8]M|D[S5]R|J[A4]L[E3]X|JLX|CCC';      // ningún nombre real empieza así
   const M_ANY = '(?:[O0]C[E3]A[NM]|A[I1L|]R)';
   const TOKEN_JUNK = new RegExp('^(?:' + G_ALL + '|' + M_ANY + '|CORE[O0]?|COREONE)+$', 'i');
@@ -562,7 +562,7 @@
     // FIS (Fernandes Industrial Services NV, de PBM): la descripción no es la de siempre,
     // hay que escribirla a mano. CCC también es de PBM (descripción normal).
     // FT (Future Trading Impex NV, "Future", de PBM): igual que FIS, descripción a mano.
-    const isFIS = /(?:^|[^A-Z]|[O0]C[E3]A[NM]|A[I1L|]R)F[I1][S5Z](?=[O0]C[E3]A[NM]|A[I1L|]R|[^A-Z]|$)/i.test(text) || /FERNANDES\s+INDUSTRIAL/i.test(text);
+    const isFIS = /(?:^|[^A-Z]|[O0]C[E3]A[NM]|A[I1L|]R)F[I1]S(?=[O0]C[E3]A[NM]|A[I1L|]R|[^A-Z]|$)/i.test(text) || /FERNANDES\s+INDUSTRIAL/i.test(text);
     // "FT" solo cuenta como palabra suelta o pegada a OCEAN/AIR; no "10 FT" ni "FT LAUDERDALE/MYERS…"
     const isFT = /(?:^|[^A-Z0-9]|[O0]C[E3]A[NM]|A[I1L|]R)FT(?=[O0]C[E3]A[NM]|A[I1L|]R|[^A-Z]|$)(?![\s.]*(?:LAUDERDALE|MYERS|PIERCE|WORTH|LEE|WALTON|COLLINS|WAYNE))/i.test(text.replace(/\d\s*FT\b/gi, ' ')) || /FUTURE\s+TRADING/i.test(text);
     const fis = isFIS || isFT;
