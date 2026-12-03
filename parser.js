@@ -208,6 +208,8 @@
       // Walmart pega todo: PBMOCEANCOREO → CoreONE
       if (/^\s*(OCEAN|AIR)?\s*CORE\s*(O|ONE|0)\b/i.test(rest)) return { group: g, name: 'CoreONE', search: 'CoreONE', options: [] };
       if (!group) group = g;
+      // primero: la línea entera sin el grupo ni OCEAN/AIR ("Juan GEO Perez" → "Juan Perez")
+      add(cleanName(stripGroups(l)));
       let name = cleanName(rest);
       if (name.length < 3) name = cleanName(l.slice(0, at));                 // nombre antes del grupo
       add(name);
@@ -361,9 +363,34 @@
     if (w.length === 2 && !/^(AL|EL|LI|LU|WU|NG|YU|JO|BO|ED|AN|OH|OK|LE)$/i.test(w)) return false;
     return true;
   }
+  // ---------- Quitar el grupo del nombre ----------
+  // El grupo (PBM, DSR, GEO, JALEX/JLX, MS) y OCEAN/AIR a veces vienen dentro del nombre:
+  // "Avinash Harpal PBM", "Juan GEO Perez", "PBMAIR Juan Perez", "HarpalPBM".
+  // El grupo se detecta aparte; al nombre del cliente solo le queda nombre y apellido.
+  const G_ALL = 'P[B8]M|D[S5]R|[G6][E3][O0]|J[A4]L[E3]X|JLX|M[S5]';
+  const G_SAFE = 'P[B8]M|D[S5]R|J[A4]L[E3]X|JLX';      // ningún nombre real empieza así
+  const M_ANY = '(?:[O0]C[E3]A[NM]|A[I1L|]R)';
+  const TOKEN_JUNK = new RegExp('^(?:' + G_ALL + '|' + M_ANY + '|CORE[O0]?|COREONE)+$', 'i');
+  function stripGroups(name) {
+    if (!name) return '';
+    const out = [];
+    for (let w of String(name).split(/\s+/)) {
+      if (!w) continue;
+      const bare = w.replace(/[^A-Za-z0-9|]/g, '');
+      if (bare && TOKEN_JUNK.test(bare)) continue;                            // "PBM", "GEO", "AIR", "PBMAIR"
+      // pegado al principio: "PBMAvinash", "PBMAIRJuan", "GEOAIRPerez" (GEO solo si le sigue OCEAN/AIR, por "George")
+      w = w.replace(new RegExp('^(?:(?:' + G_SAFE + ')' + M_ANY + '?|(?:' + G_ALL + ')' + M_ANY + ')(?=[A-Za-zÀ-ÿ]{3})', 'i'), '');
+      // pegado al final: "HarpalPBM", "PerezAIRGEO", "PEREZGEO"
+      w = w.replace(new RegExp('(?<=[A-Za-zÀ-ÿ]{3})' + M_ANY + '?(?:' + G_ALL.replace('|M[S5]', '') + ')' + M_ANY + '?$', 'i'), '');
+      if (w) out.push(w);
+    }
+    return clean(out.join(' '));
+  }
+
   function fullNameFrom(name) {
     // una inicial con punto ("Jose A. Rodriguez") se queda dentro del nombre
-    const ws = clean((name || '').replace(/\b([A-Za-z])\./g, '$1§').replace(/[.,]/g, ' '))
+    // el grupo en medio del nombre se salta (no parte el nombre en dos)
+    const ws = clean(stripGroups(name).replace(/\b([A-Za-z])\./g, '$1§').replace(/[.,]/g, ' '))
       .split(/\s+/).filter(Boolean).map(w => /^[A-Za-z]§$/.test(w) ? w.charAt(0).toUpperCase() : w.replace(/§/g, ''));
     let best = [], cur = [];
     const flush = () => {
@@ -397,7 +424,8 @@
     // también dos líneas juntas, por si el nombre quedó partido
     const lines = raw.concat(raw.slice(0, -1).map((l, i) => l + ' ' + raw[i + 1]));
     const res = [];
-    for (const full of known) {
+    for (let full of known) {
+      full = stripGroups(full);
       const toks = ocrLetters(plain(full)).split(/\s+/).filter(t => t.length >= 2);
       if (toks.length < 2) continue;
       let best = null;
@@ -490,6 +518,12 @@
     if (nm.ms && !nm.search) { nm.search = MS_CLIENT; nm.name = MS_CLIENT; unsure = false; }
     if (nm.ms) notes.push('Grupo MS (PBM): si el cliente no sale en Core Hub, se usa ' + MS_CLIENT);
     if (unsure) notes.push('El nombre no se leyó claro: se busca una sola palabra, elige el cliente en la PC');
+    // Al nombre que se manda a la PC nunca le queda el grupo ni OCEAN/AIR pegado
+    if (nm.search && !/^(CoreONE|Orion Services|Steffie Mando)$/.test(nm.search)) {
+      const fixed = stripGroups(nm.search);
+      if (fixed) { if (nm.name === nm.search) nm.name = fixed; nm.search = fixed; }
+    }
+    for (let i = 0; i < options.length; i++) options[i] = stripGroups(options[i]);
     // otros códigos que podrían ser el tracking, para elegir con un toque
     const candidates = codes.filter(c => c !== tr.tracking && c.length >= 8 && c.length <= 40);
     return {
@@ -498,12 +532,12 @@
       msGroup: !!nm.ms, fallbackClient: nm.ms ? MS_CLIENT : '',
       needsReview: notes.length > 0, notes, codes, candidates,
       nameWords: unsure ? nameWords(nm.name) : [], nameUnsure: unsure,
-      nameOptions: options.filter(o => o !== nm.search).slice(0, 4), knownHit,
+      nameOptions: [...new Set(options)].filter(o => o && o !== nm.search).slice(0, 4), knownHit,
       // qué tan bien se leyó el nombre (para escoger entre dos lecturas)
       nameScore: knownHit ? 3 : (!nm.search ? 0 : unsure ? 1 : nameLooksGood(nm.search) ? 2.5 : 2)
     };
   }
 
-  root.CLS = { MS_CLIENT, parseLabel, SUPPLIERS, bestWord, nameWords, nameLooksGood, fullNameFrom, matchKnown, fixNameChars };
+  root.CLS = { MS_CLIENT, parseLabel, SUPPLIERS, bestWord, nameWords, nameLooksGood, fullNameFrom, matchKnown, fixNameChars, stripGroups };
   if (typeof module !== 'undefined') module.exports = root.CLS;
 })(typeof window !== 'undefined' ? window : globalThis);
