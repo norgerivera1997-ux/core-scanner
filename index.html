@@ -359,11 +359,21 @@ $('again').onclick = () => { $('res').classList.add('hidden'); resetScan(); st('
 
 $('send').onclick = async () => {
   const sel = $('sup');
+  const search = $('nm').value.trim();
+  const isMS = !!(last && last.msGroup);
+  // Grupo final: el que tocó el usuario, o el leído; MS / Steffie Mando = PBM; Orion Services = GEO
+  let g = String(group || (last ? last.group : '') || '').toUpperCase();
+  if (g === 'JLX') g = 'JALEX';
+  if (!g && (isMS || /^steffie mando$/i.test(search))) g = 'PBM';
+  if (!g && /^orion services$/i.test(search)) g = 'GEO';
+  const description = g === 'PBM' ? 'General Cargo' : ['DSR', 'GEO', 'JALEX'].includes(g) ? 'Personal Effects' : '';
   const msg = { v: 1, at: Date.now(), supplierId: sel.value, supplier: sel.options[sel.selectedIndex].text,
-    tracking: $('trk').value.trim(), search: $('nm').value.trim(), fullName: last ? last.name : '', pickOnPC: !!(last && last.nameUnsure), group: group || (last ? last.group : ''),
-    description: group === 'PBM' ? 'General Cargo' : group ? 'Personal Effects' : '', msGroup: !!(last && last.msGroup), fallbackClient: last ? (last.fallbackClient || '') : '', weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [] };
+    tracking: $('trk').value.trim(), search, fullName: last ? last.name : '', pickOnPC: !!(last && last.nameUnsure), group: g,
+    description, msGroup: isMS, fallbackClient: last ? (last.fallbackClient || '') : '', weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [] };
   if (!msg.supplierId || !msg.tracking || !msg.search) { st('Falta el supplier, el tracking o el cliente.', 'err'); return; }
-  if (!msg.group && !msg.msGroup && msg.search !== 'Orion Services') { st('Toca el grupo (PBM, DSR, GEO o JALEX) para que se ponga la descripción.', 'err'); return; }
+  // Nunca se envía un paquete sin descripción
+  if (!msg.description) { st('Toca el grupo (PBM, DSR, GEO o JALEX) para que se ponga la descripción.', 'err'); return; }
+  if (g !== group) { group = g; drawGroups(); }
   if (!/^\d+(\.\d+)?$/.test(msg.weight)) { st('Escribe el peso.', 'err'); $('wt').focus(); return; }
   $('send').disabled = true;
   try {
