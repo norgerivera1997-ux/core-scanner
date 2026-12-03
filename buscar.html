@@ -21,7 +21,7 @@ button.main{background:var(--acc);color:#111;font-size:19px}
 .card{background:var(--card);border-radius:14px;padding:12px;margin-top:12px}
 textarea{font:inherit;font-size:15px;width:100%;margin-top:8px;padding:10px;border-radius:10px;border:1px solid #2c3b4a;background:#0c131a;color:var(--ink)}
 .row{display:flex;gap:8px}.row>*{flex:1}
-.hidden{display:none}
+.hidden,#found.hidden{display:none!important}
 small{color:var(--mut)}
 .item{display:flex;justify-content:space-between;gap:8px;border-top:1px solid #2c3b4a;padding:8px 0;font-size:15px;word-break:break-all}
 .item:first-child{border-top:0}.item .ok{color:var(--ok);font-weight:700;white-space:nowrap}
@@ -43,12 +43,14 @@ small{color:var(--mut)}
 </div>
 
 <div class="cam" id="cam" style="margin-top:12px"><video id="v" playsinline muted autoplay></video><div class="live" id="live">Agrega trackings y apunta a los paquetes</div></div>
+<button class="main" id="scan">Escanear paquete</button>
+<div id="res" class="card hidden"></div>
 <div class="card"><small>Apunta la cámara al código de barras de cada paquete. <b style="color:var(--ok)">Verde</b> = está en tu lista. <b style="color:var(--bad)">Rojo</b> = no está.</small></div>
 
 <div id="found" class="hidden"><b>¡ENCONTRADO!</b><div id="foundTrk"></div><small id="foundRead" style="color:#eafff1;margin-top:10px;word-break:break-all"></small><button id="ok">Seguir buscando</button></div>
 
 <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js"></script>
-<script src="parser.js?v=buscar2"></script>
+<script src="parser.js?v=buscar3"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -136,6 +138,41 @@ function check(codes) {
   showRed(t);
 }
 const sameT = (n, l) => same(n, norm(l.t));
+
+// Botón Escanear: lee la foto con más detalle (también en diagonal) y dice si está o no
+$('scan').onclick = async () => {
+  const v = $('v'), W = window.ZXingWASM;
+  if (!lost.length) { $('res').className = 'card'; $('res').innerHTML = '<b style="color:var(--acc)">Primero agrega los trackings que buscas.</b>'; return; }
+  if (!v.videoWidth || !W || !W.readBarcodes) return;
+  $('scan').disabled = true; $('scan').textContent = 'Leyendo…';
+  const k = Math.min(1, 3000 / Math.max(v.videoWidth, v.videoHeight));
+  const c = document.createElement('canvas'); c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
+  c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+  const read = async cv => (await W.readBarcodes(cv.getContext('2d').getImageData(0, 0, cv.width, cv.height), { formats: FORMATS, tryHarder: true, tryRotate: true, maxNumberOfSymbols: 12 })).filter(r => r.text && r.isValid !== false).map(r => r.text);
+  let codes = [];
+  try { codes = await read(c); } catch (e) {}
+  for (const deg of [20, -20, 40, -40]) {             // etiqueta en diagonal
+    if (codes.length) break;
+    const a = deg * Math.PI / 180, cos = Math.abs(Math.cos(a)), sin = Math.abs(Math.sin(a));
+    const r = document.createElement('canvas'); r.width = Math.round(c.width * cos + c.height * sin); r.height = Math.round(c.width * sin + c.height * cos);
+    const x = r.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, r.width, r.height); x.translate(r.width / 2, r.height / 2); x.rotate(a); x.drawImage(c, -c.width / 2, -c.height / 2);
+    try { codes = await read(r); } catch (e) {}
+  }
+  $('scan').disabled = false; $('scan').textContent = 'Escanear paquete';
+  const box = $('res'); box.className = 'card';
+  if (!codes.length) { box.innerHTML = '<b style="color:var(--acc)">No leí ningún código de barras. Acércate y vuelve a tocar Escanear.</b>'; return; }
+  const hit = lost.find(l => codes.some(cd => same(norm(cd), norm(l.t))));
+  const r = window.CLS ? CLS.parseLabel(codes, '') : null;
+  const trk = hit ? hit.t : (r && r.tracking && r.tracking !== 'delivery by Walmart' ? r.tracking : codes[0]);
+  if (hit) {
+    if (!hit.found) { hit.found = Date.now(); save(); }
+    box.style.background = '#16a34a'; box.innerHTML = '<b style="font-size:22px">✓ ¡ENCONTRADO!</b><div style="margin-top:6px;word-break:break-all">' + esc(trk) + '</div>';
+    if (navigator.vibrate) navigator.vibrate([300, 120, 300]); beep(true);
+  } else {
+    box.style.background = '#b42323'; box.innerHTML = '<b style="font-size:22px">✗ No está en la lista</b><div style="margin-top:6px;word-break:break-all">Tracking leído: ' + esc(trk) + '</div>';
+    if (navigator.vibrate) navigator.vibrate(120); beep(false);
+  }
+};
 
 async function loop() {
   const v = $('v'), W = window.ZXingWASM;
