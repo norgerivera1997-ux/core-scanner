@@ -72,6 +72,8 @@ small{color:var(--mut)}
     <small style="display:block;margin-top:4px">Un nombre por línea. La app los aprende sola cada vez que envías un nombre completo, y también puedes pegar aquí tu lista de clientes. Cuando la etiqueta se parece a uno de estos nombres, la app lo pone bien escrito aunque la foto salga borrosa.</small>
     <textarea id="knownTxt" rows="8" style="font:inherit;font-size:15px;width:100%;margin-top:8px;padding:10px;border-radius:10px;border:1px solid #2c3b4a;background:#0c131a;color:var(--ink)"></textarea>
     <div class="row"><button id="knownClose">Cerrar</button><button class="main" id="knownSave">Guardar lista</button></div>
+    <label class="row" style="display:block;margin-top:10px"><small>O importa el archivo de clientes de Core Hub (.txt, un nombre por línea). Se suma a la lista y se queda solo en este teléfono.</small>
+      <input type="file" id="knownFile" accept=".txt,.csv,text/plain" style="margin-top:6px;color:var(--ink)"></label>
   </div>
 </div>
 
@@ -80,7 +82,7 @@ small{color:var(--mut)}
 <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js"></script>
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="parser.js?v=grupo1"></script>
+<script src="parser.js?v=lista1"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -89,7 +91,7 @@ let code = ''; try { code = localStorage.getItem('cls_code') || ''; } catch (e) 
 let worker = null, last = null;
 let known = []; try { known = JSON.parse(localStorage.getItem('cls_known') || '[]'); } catch (e) {}
 function saveKnown() {
-  known = [...new Set(known.map(n => (CLS.stripGroups || (x => x))(n.replace(/\s+/g, ' ').trim())).filter(n => n.split(' ').length >= 2))].slice(-3000);
+  known = [...new Set(known.map(n => (CLS.stripGroups || (x => x))(n.replace(/\s+/g, ' ').trim())).filter(n => n.split(' ').length >= 2))].slice(-40000);
   try { localStorage.setItem('cls_known', JSON.stringify(known)); } catch (e) {}
   $('kCount').textContent = known.length;
 }
@@ -121,9 +123,16 @@ $('savePair').onclick = () => {
   code = v; try { localStorage.setItem('cls_code', code); } catch (e) {}
   show();
 };
-$('openKnown').onclick = e => { e.preventDefault(); $('knownTxt').value = known.join('\n'); $('knownCard').classList.remove('hidden'); };
+$('openKnown').onclick = e => { e.preventDefault(); $('knownTxt').value = known.length > 500 ? '' : known.join('\n'); $('knownTxt').placeholder = known.length > 500 ? known.length + ' clientes guardados. Pega aquí nombres para agregarlos.' : ''; $('knownCard').classList.remove('hidden'); };
 $('knownClose').onclick = () => $('knownCard').classList.add('hidden');
-$('knownSave').onclick = () => { known = $('knownTxt').value.split(/\n/); saveKnown(); $('knownCard').classList.add('hidden'); st('Lista guardada: ' + known.length + ' clientes.', 'good'); };
+$('knownSave').onclick = () => { const add = $('knownTxt').value.split(/\n/); known = known.length > 500 ? known.concat(add) : add; saveKnown(); $('knownCard').classList.add('hidden'); st('Lista guardada: ' + known.length + ' clientes.', 'good'); };
+$('knownFile').onchange = async e => {
+  const f = e.target.files && e.target.files[0]; if (!f) return;
+  const lines = (await f.text()).split(/\r?\n/).map(l => l.split('\t').pop().trim()).filter(Boolean);
+  known = lines.concat(known); saveKnown();
+  $('knownTxt').value = ''; $('knownCard').classList.add('hidden'); e.target.value = '';
+  st('Lista importada: ' + known.length + ' clientes.', 'good');
+};
 $('unpair').onclick = e => { e.preventDefault(); code = ''; try { localStorage.removeItem('cls_code'); } catch (x) {} show(); };
 
 async function startCam() {

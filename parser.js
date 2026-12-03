@@ -418,24 +418,68 @@
   // Lista de clientes que la app ya vio (o que el usuario pegó). Si el texto de la etiqueta
   // se parece a uno de ellos, aunque el OCR lea letras mal, se usa el nombre bien escrito.
   const plain = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '');
+  // Con miles de clientes no se puede comparar cada nombre con cada palabra de la etiqueta
+  // (en el iPhone tardaría segundos). Se arma un índice una sola vez: palabra → clientes,
+  // y solo se revisan a fondo los clientes que tienen alguna palabra parecida en la etiqueta.
+  let kIndex = null;
+  const IDX_SKIP = /^(PBM|DSR|GEO|JALEX|JLX|MS|BB|PRK|LED|ECC|LBA|ZIN|OCEAN|AIR|CORE|COREONE|NV|LLC|INC)$/;
+  function buildIndex(known) {
+    const names = [], byTok = new Map();
+    for (const raw of known) {
+      const full = stripGroups(raw);
+      // sin códigos de grupo/agente (GEO, BB, PRK…) ni OCEAN/AIR: solo nombre y apellido
+      const toks = ocrLetters(plain(full)).split(/\s+/).filter(t => t.length >= 2 && !IDX_SKIP.test(t));
+      if (toks.length < 2) continue;
+      const i = names.push({ full, toks }) - 1;
+      for (const t of new Set(toks)) { if (!byTok.has(t)) byTok.set(t, []); byTok.get(t).push(i); }
+    }
+    const byLen = new Map();               // largo → palabras de clientes con ese largo
+    for (const t of byTok.keys()) { if (!byLen.has(t.length)) byLen.set(t.length, []); byLen.get(t.length).push(t); }
+    return { src: known, len: known.length, names, byTok, byLen, memo: new Map() };
+  }
+  // palabras de clientes parecidas a una palabra leída (con los mismos límites que near())
+  function similarToks(w, X) {
+    let r = X.memo.get(w);
+    if (r) return r;
+    r = [];
+    if (X.byTok.has(w)) r.push(w);
+    if (w.length >= 2) {
+      for (let L = Math.max(4, w.length - 2); L <= w.length + 2; L++) {
+        const tol = L >= 7 ? 2 : 1;
+        if (Math.abs(L - w.length) > tol) continue;
+        for (const t of X.byLen.get(L) || []) if (t !== w && lev(w, t) <= tol) r.push(t);
+      }
+    }
+    if (X.memo.size > 5000) X.memo.clear();
+    X.memo.set(w, r);
+    return r;
+  }
   function matchKnown(text, known) {
     if (!known || !known.length || !text) return [];
+    if (!kIndex || kIndex.src !== known || kIndex.len !== known.length) kIndex = buildIndex(known);
+    const X = kIndex;
     const raw = text.split(/\n/).map(l => ocrLetters(plain(fixNameChars(l)))).filter(l => l.trim());
     // también dos líneas juntas, por si el nombre quedó partido
     const lines = raw.concat(raw.slice(0, -1).map((l, i) => l + ' ' + raw[i + 1]));
+    // 1) clientes con al menos una palabra parecida en la etiqueta
+    const hits = new Map();
+    const words = new Set(raw.join(' ').split(/\s+/).filter(w => w.length >= 2));
+    for (const w of words) for (const t of similarToks(w, X)) for (const i of X.byTok.get(t)) hits.set(i, (hits.get(i) || 0) + 1);
+    // los que tienen 2+ palabras primero; si hay pocos, también los de 1 (por nombres pegados)
+    let cand = [...hits].filter(([, n]) => n >= 2).map(([i]) => i);
+    if (cand.length < 400) cand = cand.concat([...hits].filter(([, n]) => n === 1).map(([i]) => i).slice(0, 400 - cand.length));
+    // 2) revisión a fondo, igual que antes, solo con esos
     const res = [];
-    for (let full of known) {
-      full = stripGroups(full);
-      const toks = ocrLetters(plain(full)).split(/\s+/).filter(t => t.length >= 2);
-      if (toks.length < 2) continue;
+    for (const i of cand) {
+      const { full, toks } = X.names[i];
       let best = null;
       for (const line of lines) {
-        const words = line.split(/\s+/).filter(Boolean);
+        const ws = line.split(/\s+/).filter(Boolean);
         let hit = 0, dist = 0;
         const used = new Set();
         for (const t of toks) {
           let bk = -1, bd = 99;
-          words.forEach((w, k) => {
+          ws.forEach((w, k) => {
             if (used.has(k)) return;
             if (near(w, t) || (t.length <= 3 && w === t)) { const d = lev(w, t); if (d < bd) { bd = d; bk = k; } }
           });
@@ -456,8 +500,10 @@
       }
       if (best) res.push({ name: full, hit: best.hit, all: best.hit === toks.length, dist: best.dist });
     }
+    // con nombres repetidos en la lista, quedarse con uno
+    const seenN = new Set();
     res.sort((a, b) => (b.all - a.all) || (b.hit - a.hit) || (a.dist - b.dist));
-    return res;
+    return res.filter(r => { const k = r.name.toLowerCase(); if (seenN.has(k)) return false; seenN.add(k); return true; });
   }
 
   function parseLabel(codes, text, opts) {
