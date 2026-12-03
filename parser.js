@@ -127,12 +127,12 @@
   // ---------- Nombre del cliente ----------
   // Grupos con las confusiones típicas del OCR. Deben ir separados de letras normales
   // (para que "GEORGE" no cuente como GEO), salvo que les sigan OCEAN/AIR/CORE pegados (Walmart).
-  const GROUP_RE = /(?:^|[^A-Z]|[O0]C[E3]A[NM]|A[I1L|]R)(P[B8]M|D[S5]R|[G6][E3][O0]|J[A4]L[E3]X|JLX)(?=OCEAN|AIR|CORE|[^A-Z]|$)/i;
+  const GROUP_RE = /(?:^|[^A-Z]|[O0]C[E3]A[NM]|A[I1L|]R)(P[B8]M|D[S5]R|[G6][E3][O0]|J[A4]L[E3]X|JLX|F[I1]S|CCC)(?=OCEAN|AIR|CORE|[^A-Z]|$)/i;
   // grupo pegado a otras letras pero seguido de OCEAN/AIR (ej. "Pedro RamosPBMAIR")
-  const GROUP_GLUED = /(P[B8]M|D[S5]R|[G6][E3][O0]|J[A4]L[E3]X|JLX)(?=[O0]C[E3]A[NM]|A[I1L|]R)/i;
+  const GROUP_GLUED = /(P[B8]M|D[S5]R|[G6][E3][O0]|J[A4]L[E3]X|JLX|F[I1]S|CCC)(?=[O0]C[E3]A[NM]|A[I1L|]R)/i;
   function normGroup(g) {
     g = g.toUpperCase();
-    if (/^P/.test(g)) return 'PBM';
+    if (/^(P|F|CCC)/.test(g)) return 'PBM';   // FIS y CCC son de PBM
     if (/^D/.test(g)) return 'DSR';
     if (/^[G6]/.test(g)) return 'GEO';
     return 'JALEX';
@@ -367,8 +367,8 @@
   // El grupo (PBM, DSR, GEO, JALEX/JLX, MS) y OCEAN/AIR a veces vienen dentro del nombre:
   // "Avinash Harpal PBM", "Juan GEO Perez", "PBMAIR Juan Perez", "HarpalPBM".
   // El grupo se detecta aparte; al nombre del cliente solo le queda nombre y apellido.
-  const G_ALL = 'P[B8]M|D[S5]R|[G6][E3][O0]|J[A4]L[E3]X|JLX|M[S5]';
-  const G_SAFE = 'P[B8]M|D[S5]R|J[A4]L[E3]X|JLX';      // ningún nombre real empieza así
+  const G_ALL = 'P[B8]M|D[S5]R|[G6][E3][O0]|J[A4]L[E3]X|JLX|F[I1]S|CCC|M[S5]';
+  const G_SAFE = 'P[B8]M|D[S5]R|J[A4]L[E3]X|JLX|CCC';      // ningún nombre real empieza así
   const M_ANY = '(?:[O0]C[E3]A[NM]|A[I1L|]R)';
   const TOKEN_JUNK = new RegExp('^(?:' + G_ALL + '|' + M_ANY + '|CORE[O0]?|COREONE)+$', 'i');
   function stripGroups(name) {
@@ -559,6 +559,11 @@
     }
     if (tr.review) notes.push(tr.review);
     if (!nm.search && !nm.ms) notes.push('No encontré el nombre del cliente');
+    // FIS (Fernandes Industrial Services NV, de PBM): la descripción no es la de siempre,
+    // hay que escribirla a mano. CCC también es de PBM (descripción normal).
+    const fis = /(?:^|[^A-Z]|[O0]C[E3]A[NM]|A[I1L|]R)F[I1]S(?=[O0]C[E3]A[NM]|A[I1L|]R|[^A-Z]|$)/i.test(text) || /FERNANDES\s+INDUSTRIAL/i.test(text);
+    if (fis) { nm.group = 'PBM'; notes.push('Paquete FIS: escribe la descripción del paquete'); }
+    else if (!nm.group && /(?:^|[^A-Z])CCC(?=[^A-Z]|$|AIR|OCEAN)/i.test(text)) nm.group = 'PBM';
     // Clientes de Orion Services → se busca "Orion Services" (grupo GEO)
     const orion = findOrion(text);
     if (orion) {
@@ -580,7 +585,7 @@
     return {
       supplier: tr.supplier, supplierId: SUPPLIERS[tr.supplier] || null,
       tracking: tr.tracking, name: nm.name, search: nm.search, group: nm.group,
-      msGroup: !!nm.ms, fallbackClient: nm.ms ? MS_CLIENT : '',
+      fis, msGroup: !!nm.ms, fallbackClient: nm.ms ? MS_CLIENT : '',
       needsReview: notes.length > 0, notes, codes, candidates,
       nameWords: unsure ? nameWords(nm.name) : [], nameUnsure: unsure,
       nameOptions: [...new Set(options)].filter(o => o && o !== nm.search).slice(0, 4), knownHit,

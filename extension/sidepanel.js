@@ -37,13 +37,13 @@ function isOrion(scan) {
 // La extensión la descarga sola de la sección Customers (con la sesión abierta en Core Hub)
 // y con ella corrige el nombre que leyó el iPhone y pone el grupo según el agente del cliente.
 // Así ningún teléfono necesita configurarse: todo vive en la PC.
-let clientRows = [], clientsAt = 0, knownNames = [], knownGroups = {}, syncing = false;
+let clientRows = [], clientsAt = 0, knownNames = [], knownGroups = {}, knownFis = new Set(), syncing = false;
 function agentGroup(a) {
   const u = up(a).replace(/[^A-Z]/g, '');
   if (u.includes('SHIPME') || u === 'JALEX') return 'JALEX';
   if (u.startsWith('DSR') || ['RIO', 'ZNGVUNLIMITED', 'WISH', 'PRIMEIMPORTS', 'LBA'].includes(u)) return 'DSR';
   if (['TARGETLOGISTICSINC', 'BERBICE', 'PARIKA', 'LEDESTIN', 'ECCLES'].includes(u)) return 'GEO';
-  if (['CORENV', 'COREONENV', 'MANDOSTEFFIE', 'ALPHAXELLIGENTNV'].includes(u)) return 'PBM';
+  if (['CORENV', 'COREONENV', 'MANDOSTEFFIE', 'ALPHAXELLIGENTNV', 'CCCGROUPINC'].includes(u) || u.startsWith('FERNANDES')) return 'PBM';
   return '';
 }
 // quita los códigos de agente que Core Hub pega al nombre (GEO5153, BB, PRK, LED, LBA, ZIN…)
@@ -63,9 +63,10 @@ function buildKnown() {
       const k = n.toLowerCase(), g = agentGroup(agent);
       if (seen.has(k)) { if (seen.get(k) !== g) seen.set(k, '?'); continue; } // mismo nombre en dos grupos: no adivinar
       seen.set(k, g); names.push(n);
+      if (/^FERNANDES/i.test(String(agent).trim())) knownFis.add(k);   // FIS: descripción a mano
     }
   }
-  knownNames = names;
+  knownNames = names; knownFis = new Set([...knownFis].filter(k => seen.has(k)));
   knownGroups = {};
   for (const [k, g] of seen) if (g && g !== '?') knownGroups[k] = g;
 }
@@ -153,7 +154,7 @@ function fromList(scan) {
   if (!kn.length) return null;
   const top = kn[0], second = kn[1];
   if (!top.all || (second && second.all && second.dist <= top.dist)) return null;
-  return { name: top.name, group: knownGroups[top.name.toLowerCase()] || '' };
+  return { name: top.name, group: knownGroups[top.name.toLowerCase()] || '', fis: knownFis.has(top.name.toLowerCase()) };
 }
 
 function newCode() {
@@ -327,7 +328,7 @@ async function fill(tab, scan, chosen) {
   $('pick').innerHTML = '';
   let cust = chosen, forced = '';
   // si elegiste un cliente a mano, el grupo es el de ese cliente en la lista
-  if (chosen) scan.listGroup = knownGroups[cleanClient(chosen.name).toLowerCase()] || '';
+  if (chosen) { const k = cleanClient(chosen.name).toLowerCase(); scan.listGroup = knownGroups[k] || ''; if (knownFis.has(k)) scan.listFis = true; }
   if (cust === undefined) {
     if (isOrion(scan)) {
       $('cur').innerHTML = `<b>${esc(scan.search)}</b> es de Orion Services. Buscando…`;
@@ -336,7 +337,7 @@ async function fill(tab, scan, chosen) {
     } else {
       // nombre y grupo según la lista de clientes de Core Hub
       const hit = fromList(scan);
-      if (hit) { scan.search = hit.name; if (hit.group) scan.listGroup = hit.group; }
+      if (hit) { scan.search = hit.name; if (hit.group) scan.listGroup = hit.group; if (hit.fis) scan.listFis = true; }
       $('cur').innerHTML = `Buscando <b>${esc(scan.search)}</b> en Core Hub…`;
       const { list, exact } = await findCustomers(tab, scan.search);
       if (exact && list.length === 1) cust = list[0]; // un solo cliente con el nombre completo: se elige solo
@@ -353,12 +354,14 @@ async function fill(tab, scan, chosen) {
   if (cust && cust.name && cust.name.toUpperCase().includes('STEFFIE')) forced = forced || 'PBM';
   const listG = scan.listGroup ? (scan.listGroup === 'PBM' ? 'PBM' : 'PE') : '';
   const group = forced || listG || groupOf(cust && cust.name) || groupOf(scanText(scan));
-  const desc = DESC[group] || '';
+  // FIS (Fernandes Industrial Services, de PBM): la descripción la escribe el que escanea; sin ella no se publica
+  const fisPkg = !!(scan.fis || scan.listFis || (cust && /(^|\s)F[I1]S(\s|$)/i.test(cust.name || '')));
+  const desc = fisPkg ? String((scan.fis && scan.description) || '').trim() : (DESC[group] || '');
 
   const [{ result: outcome }] = await chrome.scripting.executeScript({
     target: { tabId: tab.id }, world: 'MAIN',
-    args: [cust, scan, desc],
-    func: async (cust, scan, desc) => {
+    args: [cust, scan, desc, fisPkg],
+    func: async (cust, scan, desc, fisPkg) => {
       const sleep = ms => new Promise(r => setTimeout(r, ms));
       const fire = (el, ...ev) => ev.forEach(n => el.dispatchEvent(new Event(n, { bubbles: true })));
       const $j = window.jQuery;
@@ -381,7 +384,9 @@ async function fill(tab, scan, chosen) {
       await sleep(300);
       const setDesc = () => {
         const de = q('[name="boxes[0][detail]"]');
-        if (!de || !desc) return;
+        if (!de) return;
+        // FIS sin descripción: dejar el campo vacío para que no se publique con otra descripción
+        if (!desc) { if (fisPkg && de.tagName !== 'SELECT') { de.value = ''; fire(de, 'input', 'change'); } return; }
         if (de.tagName === 'SELECT') {
           const o = [...de.options].find(o => [o.text, o.value].some(t => t.trim().toLowerCase() === desc.toLowerCase()));
           if (o) de.value = o.value;
@@ -420,7 +425,7 @@ async function fill(tab, scan, chosen) {
   const msg = {
     published: 'Publicado. Imprimiendo…',
     weight: 'Escribe el peso y dale a Publish.',
-    nodesc: '<span class="warn">No publiqué: falta la Description (no supe el grupo). Elígela y dale a Publish.</span>',
+    nodesc: fisPkg ? '<span class="warn">Paquete FIS: no publiqué. Escribe la Description del paquete en Core Hub y dale a Publish.</span>' : '<span class="warn">No publiqué: falta la Description (no supe el grupo). Elígela y dale a Publish.</span>',
     nocustomer: '<span class="warn">Elige el cliente en Core Hub, revisa la Description y dale a Publish.</span>',
   }[outcome] || 'Revisa y dale a Publish.';
   $('cur').innerHTML = `<span class="ok">Listo:</span> ${esc(cust ? cust.name : '(sin cliente)')} · ${esc(scan.supplier)} · ${esc(scan.tracking)}${scan.weight ? ' · ' + esc(scan.weight) + ' lbs' : ''}${desc ? ' · ' + esc(desc) : ''}<br>${msg}`;

@@ -59,6 +59,12 @@ small{color:var(--mut)}
     <div class="chips" id="nmWords"></div>
     <label>Grupo (para la descripción)</label>
     <div class="chips" id="grp"></div>
+    <div id="fisBox" class="hidden">
+      <label for="fdesc" style="color:var(--acc);font-weight:700">Paquete FIS: escribe la descripción</label>
+      <input id="fdesc" placeholder="Qué trae el paquete (ej: Repuestos)">
+      <button type="button" id="fisToggle" style="width:auto;min-height:36px;padding:6px 10px;margin-top:6px;font-size:13px">No es FIS</button>
+    </div>
+    <button type="button" id="fisOn" style="width:auto;min-height:36px;padding:6px 10px;margin-top:8px;font-size:13px">Es FIS (escribir descripción)</button>
     <label for="wt">Peso (lbs)</label>
     <input id="wt" inputmode="decimal" placeholder="Ej: 2.5">
     <div id="notes" class="status warn"></div>
@@ -84,7 +90,7 @@ small{color:var(--mut)}
 <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js"></script>
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="parser.js?v=lista2"></script>
+<script src="parser.js?v=fis1"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -334,8 +340,14 @@ function drawGroups() {
 // al cambiar el nombre, si es un cliente conocido se pone su grupo
 function syncGroup() { const g = groupOfName($('nm').value); if (g && g !== group) { group = g; drawGroups(); } }
 $('nm').addEventListener('change', syncGroup);
+let fis = false;
+function drawFis() { $('fisBox').classList.toggle('hidden', !fis); $('fisOn').classList.toggle('hidden', fis); }
+$('fisOn').onclick = () => { fis = true; group = 'PBM'; drawGroups(); drawFis(); $('fdesc').focus(); };
+$('fisToggle').onclick = () => { fis = false; $('fdesc').value = ''; drawFis(); };
 function fill(r, keepName) {
   last = r;
+  if (r.fis && !fis) { fis = true; group = 'PBM'; $('fdesc').value = ''; }
+  drawFis();
   $('sup').value = r.supplierId || '';
   $('trk').value = r.tracking;
   if (!keepName) $('nm').value = r.search;
@@ -382,7 +394,7 @@ $('shot').onclick = async () => {
   // mostrar ya el tracking; el nombre llega después
   fill(CLS.parseLabel(codes, ''));
   $('nm').value = ''; $('nm').placeholder = 'Leyendo nombre…'; $('wt').value = '';
-  group = ''; drawGroups();
+  group = ''; drawGroups(); fis = false; $('fdesc').value = ''; drawFis();
   $('notes').textContent = '';
   $('res').classList.remove('hidden');
   if (last.tracking) $('wt').focus();
@@ -453,10 +465,13 @@ $('send').onclick = async () => {
   if (g === 'JLX') g = 'JALEX';
   if (!g && (isMS || /^steffie mando$/i.test(search))) g = 'PBM';
   if (!g && /^orion services$/i.test(search)) g = 'GEO';
-  const description = g === 'PBM' ? 'General Cargo' : ['DSR', 'GEO', 'JALEX'].includes(g) ? 'Personal Effects' : '';
+  if (fis) g = 'PBM';
+  const fisDesc = $('fdesc').value.trim();
+  if (fis && !fisDesc) { st('Paquete FIS: escribe la descripción antes de enviar.', 'err'); $('fdesc').focus(); return; }
+  const description = fis ? fisDesc : g === 'PBM' ? 'General Cargo' : ['DSR', 'GEO', 'JALEX'].includes(g) ? 'Personal Effects' : '';
   const msg = { v: 1, at: Date.now(), supplierId: sel.value, supplier: sel.options[sel.selectedIndex].text,
     tracking: $('trk').value.trim(), search, fullName: last ? (CLS.stripGroups || (x => x))(last.name) : '', pickOnPC: !!(last && last.nameUnsure), group: g,
-    description, cands: last ? [last.search, ...(last.nameOptions || [])].filter(Boolean).slice(0, 6) : [], msGroup: isMS, fallbackClient: last ? (last.fallbackClient || '') : '', weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [] };
+    description, fis, cands: last ? [last.search, ...(last.nameOptions || [])].filter(Boolean).slice(0, 6) : [], msGroup: isMS, fallbackClient: last ? (last.fallbackClient || '') : '', weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [] };
   if (!msg.supplierId || !msg.tracking || !msg.search) { st('Falta el supplier, el tracking o el cliente.', 'err'); return; }
   // Nunca se envía un paquete sin descripción
   // Sin grupo se envía igual: la PC lo pone según el cliente, y si no lo sabe no publica
