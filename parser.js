@@ -32,6 +32,21 @@
     if ((t = find(/1LS[A-Z0-9]{10,20}/))) return { supplier: 'Lasership', tracking: t };
     if ((t = find(/^UUS[A-Z0-9]{10,20}$/))) return { supplier: 'UniUni', tracking: t };
     if ((t = find(/^D\d{14}$/))) return { supplier: /LASERSHIP/.test(T) ? 'Lasership' : 'ONTRAC', tracking: t };
+    // USPS: el tracking siempre son 22 dígitos que empiezan con 92-95 (ej. 9219 7904 1642 2200 1381 65).
+    // El código de barras trae delante 420 + el ZIP (5 o 9 dígitos): se quitan y quedan los últimos 22.
+    // Va antes que FedEx porque con ZIP de 9 dígitos el código mide 34 y parecía de FedEx.
+    const uspsLabel = /USPS|POSTAL SERVICE|PRIORITY MAIL|GROUND ADVANTAGE|USPS\.COM/.test(T);
+    if (uspsLabel || !/FEDEX|FED EX/.test(T)) {
+      for (const c of C) {
+        const m = c.match(/^420(\d{5}|\d{9})(9[2-5]\d{20})$/);
+        if (m) return { supplier: 'USPS', tracking: m[2] };
+      }
+      if ((t = find(/^(9[2-5]\d{20})$/))) return { supplier: 'USPS', tracking: t };
+      // código largo raro de USPS: los últimos 22 si empiezan con 92-95
+      if (uspsLabel) for (const c of C) {
+        if (/^\d{24,40}$/.test(c) && /^9[2-5]/.test(c.slice(-22))) return { supplier: 'USPS', tracking: c.slice(-22), review: 'Revisa el tracking de USPS' };
+      }
+    }
     // FedEx: código largo (22 que empieza con 96, o 32-34 dígitos) → los últimos 12
     if ((t = find(/^(?:96\d{20}|\d{32,34})$/))) {
       // si el TRK# del texto está dentro del código largo, ese es el bueno
@@ -43,9 +58,6 @@
       if (t.startsWith('96')) return { supplier: 'Fedex', tracking: t.slice(-12) };
       return { supplier: 'Fedex', tracking: t.slice(-12), review: 'Revisa que el tracking sea el TRK#' };
     }
-    // USPS: 420 + zip (+4) + número que empieza con 9, o el número solo
-    if ((t = find(/^420\d{5}(?:\d{4})?(9[1-5]\d{18,24})$/))) return { supplier: 'USPS', tracking: t };
-    if ((t = find(/^(9[2-5]\d{20,24})$/))) return { supplier: 'USPS', tracking: t };
     // DHL: el Waybill es un código de 10 dígitos
     if (/DHL|WAYBILL/.test(T) && (t = find(/^\d{10}$/))) return { supplier: 'DHL', tracking: t };
     // FedEx: 12 dígitos sueltos si la etiqueta dice FedEx
@@ -85,9 +97,13 @@
     if ((m = S.match(new RegExp('\\b1L[S5](' + D + '{8,20})')))) {
       return { supplier: 'Lasership', tracking: '1LS' + digits(m[1]), review: 'Tracking leído del texto, revísalo' };
     }
-    if ((m = S.match(new RegExp('USPS[^\\n]{0,25}?(9[1-5]' + D + '{18,30})')))) {
-      const n = digits(m[1]).replace(/\D/g, '');
-      if (n.length >= 20) return { supplier: 'USPS', tracking: n.slice(0, 22), review: 'Tracking leído del texto, revísalo' };
+    // USPS: el número impreso debajo del código de barras, 22 dígitos en grupos: 9219 7904 1642 2200 1381 65
+    if (/USPS|POSTAL SERVICE|PRIORITY MAIL|GROUND ADVANTAGE/.test(S)) {
+      const re = new RegExp('(?:^|[^0-9])(9[2-5]' + D + '{2}(?: ?' + D + '{4}){4} ?' + D + '{2})(?![0-9])', 'g');
+      while ((m = re.exec(S))) {
+        const n = digits(m[1]).replace(/\D/g, '');
+        if (n.length === 22 && /^9[2-5]/.test(n)) return { supplier: 'USPS', tracking: n, review: 'Tracking leído del texto, revísalo' };
+      }
     }
     return null;
   }
