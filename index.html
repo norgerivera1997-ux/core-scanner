@@ -26,6 +26,7 @@ input,select{font:inherit;font-size:16px;width:100%;padding:10px;border-radius:1
 .live{position:absolute;left:8px;right:8px;bottom:8px;background:rgba(0,0,0,.65);border-radius:10px;padding:8px 10px;font-size:14px;text-align:center}
 .live.ok{background:rgba(47,191,113,.85);color:#06140c;font-weight:600}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.chips button.opt{background:#13324a;border-color:#2f6fa3;font-weight:600}
 .chips button{width:auto;min-height:36px;padding:6px 10px;margin:0;font-size:13px;font-weight:500;background:#0c131a;border:1px solid #2c3b4a}
 small{color:var(--mut)}
 </style>
@@ -53,6 +54,7 @@ small{color:var(--mut)}
     <div class="chips" id="alts"></div>
     <label for="nm">Cliente (para buscar en Core Hub)</label>
     <input id="nm">
+    <div class="chips" id="nmOpts"></div>
     <div class="chips" id="nmWords"></div>
     <label for="wt">Peso (lbs)</label>
     <input id="wt" inputmode="decimal" placeholder="Ej: 2.5">
@@ -60,7 +62,14 @@ small{color:var(--mut)}
     <div class="row"><button id="again">Repetir</button><button class="main" id="send">Enviar a la PC</button></div>
   </div>
 
-  <div class="card"><small>Emparejado con: <span id="pc"></span> · <a href="#" id="unpair" style="color:var(--mut)">cambiar</a></small></div>
+  <div class="card"><small>Emparejado con: <span id="pc"></span> · <a href="#" id="unpair" style="color:var(--mut)">cambiar</a> · <a href="#" id="openKnown" style="color:var(--mut)">clientes conocidos (<span id="kCount">0</span>)</a></small></div>
+
+  <div id="knownCard" class="card hidden">
+    <b>Clientes conocidos</b>
+    <small style="display:block;margin-top:4px">Un nombre por línea. La app los aprende sola cada vez que envías un nombre completo, y también puedes pegar aquí tu lista de clientes. Cuando la etiqueta se parece a uno de estos nombres, la app lo pone bien escrito aunque la foto salga borrosa.</small>
+    <textarea id="knownTxt" rows="8" style="font:inherit;font-size:15px;width:100%;margin-top:8px;padding:10px;border-radius:10px;border:1px solid #2c3b4a;background:#0c131a;color:var(--ink)"></textarea>
+    <div class="row"><button id="knownClose">Cerrar</button><button class="main" id="knownSave">Guardar lista</button></div>
+  </div>
 </div>
 
 <canvas id="c" class="hidden"></canvas>
@@ -75,6 +84,19 @@ const $ = id => document.getElementById(id);
 const st = (t, cls) => { $('st').textContent = t; $('st').className = 'status ' + (cls || ''); };
 let code = ''; try { code = localStorage.getItem('cls_code') || ''; } catch (e) {}
 let worker = null, last = null;
+let known = []; try { known = JSON.parse(localStorage.getItem('cls_known') || '[]'); } catch (e) {}
+function saveKnown() {
+  known = [...new Set(known.map(n => n.replace(/\s+/g, ' ').trim()).filter(n => n.split(' ').length >= 2))].slice(-3000);
+  try { localStorage.setItem('cls_known', JSON.stringify(known)); } catch (e) {}
+  $('kCount').textContent = known.length;
+}
+function learnName(n) {
+  n = (n || '').replace(/\s+/g, ' ').trim();
+  if (!CLS.nameLooksGood(n) || /^(Orion Services|Steffie Mando|CoreONE)$/i.test(n)) return;
+  const i = known.findIndex(k => k.toLowerCase() === n.toLowerCase());
+  if (i >= 0) known.splice(i, 1);
+  known.push(n); saveKnown();
+}
 // códigos vistos en vivo: texto → última vez que se vio
 const seen = new Map();
 let paused = false, looping = false;
@@ -87,6 +109,7 @@ function show() {
   $('pair').classList.toggle('hidden', !!code);
   $('app').classList.toggle('hidden', !code);
   $('pc').textContent = code;
+  $('kCount').textContent = known.length;
   if (code) startCam();
 }
 $('savePair').onclick = () => {
@@ -95,6 +118,9 @@ $('savePair').onclick = () => {
   code = v; try { localStorage.setItem('cls_code', code); } catch (e) {}
   show();
 };
+$('openKnown').onclick = e => { e.preventDefault(); $('knownTxt').value = known.join('\n'); $('knownCard').classList.remove('hidden'); };
+$('knownClose').onclick = () => $('knownCard').classList.add('hidden');
+$('knownSave').onclick = () => { known = $('knownTxt').value.split(/\n/); saveKnown(); $('knownCard').classList.add('hidden'); st('Lista guardada: ' + known.length + ' clientes.', 'good'); };
 $('unpair').onclick = e => { e.preventDefault(); code = ''; try { localStorage.removeItem('cls_code'); } catch (x) {} show(); };
 
 async function startCam() {
@@ -184,6 +210,29 @@ function prepForOCR(src) {
   return c;
 }
 
+// Segunda versión para el lector de texto: más grande y en blanco y negro puro (Otsu).
+// Ayuda mucho con fotos con sombra o letra fina.
+function prepBW(src) {
+  const c = prepForOCR(src);
+  const k = Math.min(1.5, 2400 / Math.max(c.width, c.height));
+  const b = document.createElement('canvas');
+  b.width = Math.round(c.width * k); b.height = Math.round(c.height * k);
+  const x = b.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(c, 0, 0, b.width, b.height);
+  const im = x.getImageData(0, 0, b.width, b.height), d = im.data, n = d.length / 4;
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < d.length; i += 4) hist[d[i]]++;
+  let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+  let sB = 0, wB = 0, best = 0, th = 128;
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t]; if (!wB) continue; const wF = n - wB; if (!wF) break;
+    sB += t * hist[t]; const mB = sB / wB, mF = (sum - sB) / wF, v = wB * wF * (mB - mF) * (mB - mF);
+    if (v > best) { best = v; th = t; }
+  }
+  for (let i = 0; i < d.length; i += 4) { const g = d[i] > th ? 255 : 0; d[i] = d[i + 1] = d[i + 2] = g; }
+  x.putImageData(im, 0, 0);
+  return b;
+}
+
 function readBarcodesJS(canvas) {
   const hints = new Map();
   const F = ZXing.BarcodeFormat;
@@ -211,6 +260,12 @@ function fill(r, keepName) {
   $('sup').value = r.supplierId || '';
   $('trk').value = r.tracking;
   if (!keepName) $('nm').value = r.search;
+  $('nmOpts').innerHTML = '';
+  for (const o of (r.nameOptions || [])) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'opt'; b.textContent = o;
+    b.onclick = () => { $('nm').value = o; };
+    $('nmOpts').appendChild(b);
+  }
   $('nmWords').innerHTML = '';
   for (const w of (r.nameWords || [])) {
     if (w === r.search) continue;
@@ -250,10 +305,35 @@ $('shot').onclick = async () => {
   st('Escribe el peso. Leyendo el nombre…');
   const text = await ocr;
   if (id !== scanId) return;
+  let r = CLS.parseLabel(codes, text, { known });
+  // Si el nombre no salió claro, segunda lectura: foto en blanco y negro, más grande,
+  // y en modo "texto suelto" (mejor para etiquetas con letras regadas)
+  if (r.nameScore < 2.5 && !r.msGroup && r.search !== 'CoreONE') {
+    st('Escribe el peso. Leyendo el nombre otra vez con más detalle…');
+    let text2 = '';
+    try {
+      await worker.setParameters({ tessedit_pageseg_mode: '11' });
+      text2 = (await worker.recognize(prepBW(c))).data.text;
+    } catch (e) {}
+    try { await worker.setParameters({ tessedit_pageseg_mode: '3' }); } catch (e) {}
+    if (id !== scanId) return;
+    if (text2) {
+      const r2 = CLS.parseLabel(codes, text2, { known });
+      const both = CLS.parseLabel(codes, text + '\n' + text2, { known });
+      const pick = [r, r2, both].sort((a, b) => b.nameScore - a.nameScore)[0];
+      // juntar las opciones de nombre de las dos lecturas
+      const opts = [];
+      for (const x of [pick, r, r2]) for (const o of [x.search, ...(x.nameOptions || [])]) if (o && !opts.includes(o) && o !== pick.search && o.split(' ').length >= 2) opts.push(o);
+      pick.nameOptions = opts.slice(0, 4);
+      // el tracking/supplier de la primera lectura es igual de bueno; quedarse con el que tenga tracking
+      if (!pick.tracking && r.tracking) { pick.tracking = r.tracking; pick.supplier = r.supplier; pick.supplierId = r.supplierId; }
+      r = pick;
+    }
+  }
   const typed = $('nm').value.trim();
   const trkEdited = $('trk').value !== last.tracking;
   const trkNow = $('trk').value;
-  fill(CLS.parseLabel(codes, text), !!typed);
+  fill(r, !!typed);
   if (trkEdited) $('trk').value = trkNow;
   $('nm').placeholder = '';
   $('notes').textContent = last.notes.join(' · ');
@@ -272,6 +352,7 @@ $('send').onclick = async () => {
   try {
     const r = await fetch('https://ntfy.sh/cls-' + code, { method: 'POST', body: JSON.stringify(msg) });
     if (!r.ok) throw new Error('HTTP ' + r.status);
+    learnName(msg.search);
     st('Enviado a la PC ✓', 'good'); $('res').classList.add('hidden'); resetScan();
   } catch (e) { st('No se pudo enviar: ' + e.message, 'err'); }
   $('send').disabled = false;

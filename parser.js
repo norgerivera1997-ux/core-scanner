@@ -138,7 +138,27 @@
     return 'JALEX';
   }
   const MODE = '(?:[O0]C[E3]A[NM]|A[I1L|]R)';
+  // El OCR mete números o símbolos dentro de los nombres: "J0SE", "Mar1a", "R0DR1GUEZ", "Ma$ias".
+  // En una palabra que es casi toda letras, cambia esos caracteres por la letra que parecen.
+  const LOOK = { '0': 'o', '1': 'i', '|': 'i', '!': 'i', '5': 's', '$': 's', '8': 'b', '6': 'g', '4': 'a', '@': 'a', '3': 'e', '7': 't', '2': 'z' };
+  function fixNameChars(s) {
+    return (s || '').replace(/[A-Za-zÀ-ÿ0-9|!$@]+/g, tok => {
+      const letters = (tok.match(/[A-Za-zÀ-ÿ]/g) || []).length;
+      const odd = tok.length - letters;
+      if (!odd || letters < 2 || odd > 2 || odd >= letters) return tok;
+      let out = '';
+      for (let i = 0; i < tok.length; i++) {
+        const ch = tok[i], m = LOOK[ch];
+        if (!m) { out += ch; continue; }
+        // misma forma (mayúscula/minúscula) que la letra de al lado
+        const near = (out.slice(-1).match(/[A-Za-zÀ-ÿ]/) ? out.slice(-1) : '') || (tok.slice(i + 1).match(/[A-Za-zÀ-ÿ]/) || [''])[0];
+        out += near && near === near.toLowerCase() ? m : m.toUpperCase();
+      }
+      return out;
+    });
+  }
   function cleanName(s) {
+    s = fixNameChars(s);
     // quitar OCEAN/AIR pegados al principio o al final (ej. "AIRJuan Perez", "Juan PerezOCEAN")
     s = (s || '').replace(new RegExp('^[\\s\\-_:./]*' + MODE + '+', 'i'), ' ')
       .replace(new RegExp(MODE + '[\\s\\-_:./]*$', 'i'), ' ')
@@ -169,26 +189,45 @@
     return null;
   }
 
+  // Junta todos los nombres posibles de la etiqueta, del más probable al menos probable.
   function findName(text) {
     const lines = text.split(/\n/).map(clean).filter(Boolean);
     const ms = findMS(lines);
-    if (ms) return ms;
+    if (ms) return Object.assign(ms, { options: ms.name ? [ms.name] : [] });
+    const cands = [];
+    let group = '';
+    const add = n => { if (n && n.length >= 3) cands.push(n); };
     // 1) Línea con el grupo (PBM, DSR, GEO, JALEX/JLX)
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i];
       const m = l.match(GROUP_RE) || l.match(GROUP_GLUED);
       if (!m) continue;
-      const group = normGroup(m[1]);
+      const g = normGroup(m[1]);
       const at = l.toUpperCase().indexOf(m[1].toUpperCase());
-      let rest = l.slice(at + m[1].length);
+      const rest = l.slice(at + m[1].length);
       // Walmart pega todo: PBMOCEANCOREO → CoreONE
-      if (/^\s*(OCEAN|AIR)?\s*CORE\s*(O|ONE|0)\b/i.test(rest)) return { group, name: 'CoreONE', search: 'CoreONE' };
+      if (/^\s*(OCEAN|AIR)?\s*CORE\s*(O|ONE|0)\b/i.test(rest)) return { group: g, name: 'CoreONE', search: 'CoreONE', options: [] };
+      if (!group) group = g;
       let name = cleanName(rest);
       if (name.length < 3) name = cleanName(l.slice(0, at));                 // nombre antes del grupo
-      if (name.length < 3 && lines[i + 1] && !/\d{3,}/.test(lines[i + 1])) name = cleanName(lines[i + 1]); // en la línea de abajo
-      if (name.length >= 3) return { group, name, search: name };
-      return { group, name: '', search: '' };
+      add(name);
+      if (lines[i + 1] && !/\d{3,}/.test(lines[i + 1])) add(cleanName(lines[i + 1])); // en la línea de abajo
     }
+    const rest = findNameNoGroup(lines);
+    for (const n of rest) add(n);
+    // 4) Cualquier línea que parezca "Nombre Apellido" (para dar opciones)
+    for (const l of lines) {
+      if (/\d{3,}|FROM|SHIP DATE|LLC|INC\b|CORP|SUITE|STE\b|WEIGHT|LBS|TRACK|AMAZON|WALMART|FEDEX|\bUPS\b|USPS|DHL|DELIVER|RETURN|POSTAGE|SERVICE/i.test(l)) continue;
+      const n = cleanName(l);
+      if (fullNameFrom(n).real >= 2) add(n);
+    }
+    const uniq = [...new Set(cands)];
+    const name = uniq[0] || '';
+    return { group, name, search: name, options: uniq };
+  }
+
+  function findNameNoGroup(lines) {
+    const out = [];
     // 2) Sin grupo: el nombre casi siempre va junto a OCEAN o AIR
     //    (con las confusiones del OCR: 0CEAN, OCEAM, A1R, AlR…). Se ignoran servicios
     //    como "NEXT DAY AIR" o "2DAY AIR" de UPS/FedEx.
@@ -201,22 +240,23 @@
       const at = l.toUpperCase().indexOf(m[1].toUpperCase());
       const after = cleanName(l.slice(at + m[1].length));
       const before = cleanName(l.slice(0, at));
-      let name = after.length >= before.length ? after : before;
-      if (name.length < 3 && lines[i + 1] && !/\d{3,}/.test(lines[i + 1])) name = cleanName(lines[i + 1]);
-      if (name.length >= 3) return { group: '', name, search: name };
+      const [a, b] = after.length >= before.length ? [after, before] : [before, after];
+      out.push(a, b);
+      if (lines[i + 1] && !/\d{3,}/.test(lines[i + 1])) out.push(cleanName(lines[i + 1]));
     }
     // 3) La línea de nombre arriba de la dirección 10900 NW 146
     const i = lines.findIndex(l => /1[0O]9[0O][0O]|NW\s*14[6G]/i.test(l));
+    // FedEx / UPS: la línea después de TO / SHIP TO
+    const toIdx = lines.findIndex(x => /^(SHIP\s*)?TO\b/i.test(x));
+    if (toIdx >= 0) {
+      out.push(cleanName(lines[toIdx].replace(/^(SHIP\s*)?TO\b:?/i, '')));
+      if (lines[toIdx + 1] && !/\d{3,}/.test(lines[toIdx + 1])) out.push(cleanName(lines[toIdx + 1]));
+    }
     for (let k = i - 1; k >= 0 && k >= i - 3; k--) {
       const l = cleanName(lines[k]);
-      if (l.length >= 4 && !/FROM|SHIP DATE|BILL|LLC|INC\b|SUITE|STE\b/i.test(l)) {
-        // FedEx: la primera línea después de TO
-        const toIdx = lines.findIndex(x => /^TO\b/i.test(x));
-        const pick = toIdx >= 0 && toIdx < i ? cleanName(lines[toIdx].replace(/^TO\b/i, '')) || l : l;
-        return { group: '', name: pick, search: pick };
-      }
+      if (l.length >= 4 && !/FROM|SHIP DATE|BILL|LLC|INC\b|SUITE|STE\b/i.test(l)) out.push(l);
     }
-    return { group: '', name: '', search: '' };
+    return out.filter(n => n && n.length >= 3);
   }
 
   // De un nombre completo (que el OCR puede leer con errores) escoge UNA sola palabra
@@ -302,7 +342,12 @@
   // Del texto leído saca solo las palabras que parecen nombre o apellido y descarta
   // la basura (OCEAN, AIR, grupo, letras sueltas, CORE, palabras ilegibles…).
   // Devuelve el tramo seguido más largo de palabras buenas: "Juan Perez", "Maria De La Cruz".
-  const JUNK = /^(OCEAN|OCEAM|0CEAN|AIR|A1R|PBM|DSR|GEO|JALEX|JLX|CORE|COREO|COREONE|ONE|MR|MRS|MS|SR|SRA|TO|ATTN|SHIP|DELIVER|MIAMI|DORAL|FL|NW|SUITE|STE|APT|UNIT|LLC|INC|CORP|USA|US|BOX|PO|RECIPIENT|NAME|CUSTOMER|CLIENTE)$/i;
+  const JUNK = new RegExp('^(OCEAN|OCEAM|0CEAN|AIR|A1R|PBM|DSR|GEO|JALEX|JLX|CORE|COREO|COREONE|ONE|MR|MRS|MS|SR|SRA|TO|ATTN|SHIP|DELIVER|' +
+    'MIAMI|DORAL|MEDLEY|HIALEAH|FLORIDA|FL|NW|SW|NE|SE|SUITE|STE|APT|UNIT|LLC|INC|CORP|USA|US|BOX|PO|RECIPIENT|NAME|CUSTOMER|CLIENTE|' +
+    'STREET|AVE|AVENUE|BLVD|ROAD|RD|DR|DRIVE|LN|LANE|CT|HWY|TERRACE|UNITED|STATES|FROM|SENDER|RETURN|REF|INV|DEPT|PKG|PACKAGE|' +
+    'WEIGHT|LBS|LB|KG|DATE|SHIPPED|AMAZON|WALMART|FEDEX|UPS|USPS|DHL|GOFO|ONTRAC|LASERSHIP|SWIFT|UNIUNI|SPEEDX|VEHO|GROUND|HOME|DELIVERY|' +
+    'PRIORITY|MAIL|EXPRESS|STANDARD|TRACKING|NUMBER|ROUTE|ZONE|SORT|CODE|ORDER|CYCLE|SMARTPOST|PRIME|LOGISTICS|SERVICES|SERVICE|' +
+    'WAREHOUSE|CARGO|HUB|LABEL|TRK|MPS|BILL|SENDER|PHONE|TEL|AMBIENT|TRIP)$', 'i');
   const PARTICLE = /^(DE|DEL|LA|LAS|LOS|DA|DO|DOS|DI|VAN|VON|Y|E|MC|MAC|SAN|ST|[A-Z])$/i;
   // (las partículas y las iniciales se quedan solo entre dos palabras buenas y no cuentan como nombre)
   function goodNameWord(w) {
@@ -342,18 +387,85 @@
     return { words: out.map(cap), real: Math.min(real, 4) };
   }
 
-  function parseLabel(codes, text) {
+  // ---------- Clientes conocidos ----------
+  // Lista de clientes que la app ya vio (o que el usuario pegó). Si el texto de la etiqueta
+  // se parece a uno de ellos, aunque el OCR lea letras mal, se usa el nombre bien escrito.
+  const plain = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '');
+  function matchKnown(text, known) {
+    if (!known || !known.length || !text) return [];
+    const raw = text.split(/\n/).map(l => ocrLetters(plain(fixNameChars(l)))).filter(l => l.trim());
+    // también dos líneas juntas, por si el nombre quedó partido
+    const lines = raw.concat(raw.slice(0, -1).map((l, i) => l + ' ' + raw[i + 1]));
+    const res = [];
+    for (const full of known) {
+      const toks = ocrLetters(plain(full)).split(/\s+/).filter(t => t.length >= 2);
+      if (toks.length < 2) continue;
+      let best = null;
+      for (const line of lines) {
+        const words = line.split(/\s+/).filter(Boolean);
+        let hit = 0, dist = 0;
+        const used = new Set();
+        for (const t of toks) {
+          let bk = -1, bd = 99;
+          words.forEach((w, k) => {
+            if (used.has(k)) return;
+            if (near(w, t) || (t.length <= 3 && w === t)) { const d = lev(w, t); if (d < bd) { bd = d; bk = k; } }
+          });
+          if (bk >= 0) { used.add(bk); hit++; dist += bd; }
+        }
+        // nombre pegado: "JUANPEREZ", "PBMAIRJUANPEREZ"
+        if (hit < 2) {
+          const glued = line.replace(/\s+/g, ''), target = toks.join('');
+          if (target.length >= 8 && glued.length >= target.length) {
+            const tol = target.length >= 12 ? 2 : 1;
+            for (let k = 0; k + target.length <= glued.length; k++) {
+              const d = lev(glued.substr(k, target.length), target);
+              if (d <= tol) { hit = toks.length; dist = d + 1; break; }
+            }
+          }
+        }
+        if (hit >= 2 && (!best || hit > best.hit || (hit === best.hit && dist < best.dist))) best = { hit, dist };
+      }
+      if (best) res.push({ name: full, hit: best.hit, all: best.hit === toks.length, dist: best.dist });
+    }
+    res.sort((a, b) => (b.all - a.all) || (b.hit - a.hit) || (a.dist - b.dist));
+    return res;
+  }
+
+  function parseLabel(codes, text, opts) {
     codes = [...new Set((codes || []).map(c => String(c).trim()).filter(Boolean))];
     text = text || '';
+    opts = opts || {};
     const tr = findTracking(codes, text);
     const nm = findName(text);
+    // Todas las opciones de nombre que parecen "Nombre Apellido", limpias
+    const options = [];
+    for (const o of nm.options || []) {
+      const fn = fullNameFrom(o);
+      if (fn.real >= 2) { const s = fn.words.join(' '); if (!options.includes(s)) options.push(s); }
+    }
     // Si se reconoce nombre + apellido se manda solo eso (sin basura alrededor);
     // si no, una sola palabra para elegir el cliente en la PC.
-    let unsure = false;
+    let unsure = false, knownHit = false;
     if (nm.search && nm.search !== 'CoreONE') {
-      const fn = fullNameFrom(nm.search);
-      if (fn.real >= 2) { nm.search = fn.words.join(' '); nm.name = nm.search; }
+      if (options.length) { nm.search = options[0]; nm.name = nm.search; }
       else { nm.search = bestWord(nm.search) || nm.search; unsure = true; }
+    }
+    // Cliente conocido: gana si coincide claramente
+    const kn = nm.search === 'CoreONE' ? [] : matchKnown(text, opts.known);
+    if (kn.length) {
+      const top = kn[0], second = kn[1];
+      const clear = top.all && (!second || !second.all || second.dist > top.dist);
+      for (const k of kn.slice(0, 3).reverse()) {
+        const i = options.indexOf(k.name); if (i >= 0) options.splice(i, 1);
+        options.unshift(k.name);
+      }
+      if (clear) { nm.search = top.name; nm.name = top.name; unsure = false; knownHit = true; }
+    }
+    if (!nm.group && nm.search) {
+      // el grupo puede venir en otra línea aunque el nombre salga de la lista
+      const g = text.match(GROUP_RE) || text.match(GROUP_GLUED);
+      if (g) nm.group = normGroup(g[1]);
     }
     const notes = [];
     if (tr.review) notes.push(tr.review);
@@ -375,10 +487,13 @@
       tracking: tr.tracking, name: nm.name, search: nm.search, group: nm.group,
       msGroup: !!nm.ms, fallbackClient: nm.ms ? MS_CLIENT : '',
       needsReview: notes.length > 0, notes, codes, candidates,
-      nameWords: unsure ? nameWords(nm.name) : [], nameUnsure: unsure
+      nameWords: unsure ? nameWords(nm.name) : [], nameUnsure: unsure,
+      nameOptions: options.filter(o => o !== nm.search).slice(0, 4), knownHit,
+      // qué tan bien se leyó el nombre (para escoger entre dos lecturas)
+      nameScore: knownHit ? 3 : (!nm.search ? 0 : unsure ? 1 : nameLooksGood(nm.search) ? 2.5 : 2)
     };
   }
 
-  root.CLS = { MS_CLIENT, parseLabel, SUPPLIERS, bestWord, nameWords, nameLooksGood, fullNameFrom };
+  root.CLS = { MS_CLIENT, parseLabel, SUPPLIERS, bestWord, nameWords, nameLooksGood, fullNameFrom, matchKnown, fixNameChars };
   if (typeof module !== 'undefined') module.exports = root.CLS;
 })(typeof window !== 'undefined' ? window : globalThis);
