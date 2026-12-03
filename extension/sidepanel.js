@@ -60,10 +60,12 @@ function buildKnown() {
     for (const part of String(raw).split(/\s*\/\s*/)) {
       const n = cleanClient(part);
       if (n.split(' ').length < 2 || /test|proxi|unknown/i.test(n)) continue;
-      const k = n.toLowerCase(), g = agentGroup(agent);
+      // en Core Hub los clientes de Fernandes (FIS) salen con "FIZ" al final del nombre
+      const fisName = /(^|\s)F[I1][SZ]$/i.test(String(part).trim());
+      const k = n.toLowerCase(), g = fisName ? 'PBM' : agentGroup(agent);
       if (seen.has(k)) { if (seen.get(k) !== g) seen.set(k, '?'); continue; } // mismo nombre en dos grupos: no adivinar
       seen.set(k, g); names.push(n);
-      if (/^(FERNANDES|FUTURE\s*TRADING)/i.test(String(agent).trim())) knownFis.add(k);   // FIS y FT: descripción a mano
+      if (fisName || /^(FERNANDES|FUTURE\s*TRADING)/i.test(String(agent).trim())) knownFis.add(k);   // FIS y FT: descripción a mano
     }
   }
   knownNames = names; knownFis = new Set([...knownFis].filter(k => seen.has(k)));
@@ -355,7 +357,7 @@ async function fill(tab, scan, chosen) {
   const listG = scan.listGroup ? (scan.listGroup === 'PBM' ? 'PBM' : 'PE') : '';
   const group = forced || listG || groupOf(cust && cust.name) || groupOf(scanText(scan));
   // FIS (Fernandes Industrial Services, de PBM): la descripción la escribe el que escanea; sin ella no se publica
-  const fisPkg = !!(scan.fis || scan.listFis || (cust && /(^|\s)(F[I1]S|FT)(\s|$)/i.test(cust.name || '')));
+  const fisPkg = !!(scan.fis || scan.listFis || (cust && /(^|\s)(F[I1][SZ]|FT)(\s|$)/i.test(cust.name || '')));
   const desc = fisPkg ? String((scan.fis && scan.description) || '').trim() : (DESC[group] || '');
 
   const [{ result: outcome }] = await chrome.scripting.executeScript({
