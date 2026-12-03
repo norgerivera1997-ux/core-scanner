@@ -176,8 +176,8 @@ async function init() {
   renderQueue();
   connect();
   setInterval(tick, 1500);
-  // lista de clientes: completa si no hay, y cada 6 h los clientes nuevos
-  const autoSync = () => { if (!clientRows.length || Date.now() - clientsAt > 6 * 3600e3) syncClients(false); else renderClients(); };
+  // lista de clientes: completa si no hay, y cada 24 h los clientes nuevos
+  const autoSync = () => { if (!clientRows.length || Date.now() - clientsAt > 24 * 3600e3) syncClients(false); else renderClients(); };
   setTimeout(autoSync, 3000); setInterval(autoSync, 10 * 60e3);
 }
 
