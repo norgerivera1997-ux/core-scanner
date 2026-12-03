@@ -129,7 +129,7 @@ $('unpair').onclick = e => { e.preventDefault(); code = ''; try { localStorage.r
 async function startCam() {
   if ($('v').srcObject) return;
   try {
-    $('v').srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false });
+    $('v').srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 2560 }, height: { ideal: 1920 } }, audio: false });
   } catch (e) { st('No pude abrir la cámara: ' + e.message, 'err'); }
   if (!worker) {
     st('Preparando el lector de texto…');
@@ -150,6 +150,23 @@ function grab(maxSide) {
   return c;
 }
 
+let lastOrient = null, lastOrientLen = 0;
+// Gira una imagen cualquier ángulo (grados, sentido del reloj) y devuelve un canvas nuevo
+function rotate(src, deg) {
+  deg = ((deg % 360) + 360) % 360;
+  if (!deg) return src;
+  const a = deg * Math.PI / 180, cos = Math.abs(Math.cos(a)), sin = Math.abs(Math.sin(a));
+  const w = Math.round(src.width * cos + src.height * sin), h = Math.round(src.width * sin + src.height * cos);
+  const r = document.createElement('canvas'); r.width = w; r.height = h;
+  const x = r.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, w, h);
+  x.translate(w / 2, h / 2); x.rotate(a); x.drawImage(src, -src.width / 2, -src.height / 2);
+  return r;
+}
+// Puntaje de una lectura de texto: nombre claro + ver la dirección del almacén = está derecha
+function textScore(r, text) {
+  return (r.nameScore || 0) + (/10900|146\s*TH|HIALEAH/i.test(text) ? 1.5 : 0) + (r.group ? 0.5 : 0);
+}
+
 // Lector principal: zxing-wasm (mucho mejor con fotos del teléfono). Respaldo: zxing-js.
 async function decode(canvas, allowSlow) {
   const out = [];
@@ -157,8 +174,14 @@ async function decode(canvas, allowSlow) {
   if (W && W.readBarcodes) {
     try {
       const img = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
-      const rs = await W.readBarcodes(img, { formats: FORMATS, tryHarder: true, maxNumberOfSymbols: 12 });
-      for (const r of rs) if (r.text && r.isValid !== false) out.push(r.text);
+      const rs = await W.readBarcodes(img, { formats: FORMATS, tryHarder: true, tryRotate: true, maxNumberOfSymbols: 12 });
+      lastOrient = null;
+      for (const r of rs) if (r.text && r.isValid !== false) {
+        out.push(r.text);
+        // ángulo de la etiqueta según el código de barras lineal más largo (los labels traen el texto derecho respecto a él)
+        const linear = !/QR|DataMatrix|PDF417|Aztec|MaxiCode/i.test(r.format || '');
+        if (linear && typeof r.orientation === 'number' && (lastOrient === null || r.text.length > lastOrientLen)) { lastOrient = r.orientation; lastOrientLen = r.text.length; }
+      }
     } catch (e) {}
   }
   if (!out.length && allowSlow && window.ZXing) out.push(...readBarcodesJS(canvas));
@@ -305,11 +328,13 @@ $('shot').onclick = async () => {
   paused = true;
   $('res').classList.add('hidden');
   const c = grab(4000);
-  // el texto se empieza a leer de una vez, en paralelo
-  const ocr = worker.recognize(prepForOCR(c)).then(r => r.data.text).catch(() => '');
   st('Leyendo códigos de barras…');
   const codes = [...new Set([...recentCodes(), ...(await decode(c, true))])];
   if (id !== scanId) return;
+  // Enderezar la foto según el código de barras (sirve con el teléfono girado o en diagonal)
+  let turn = lastOrient ? -lastOrient : 0;
+  let upright = rotate(c, turn);
+  const ocr = worker.recognize(prepForOCR(upright), { rotateAuto: true }).then(r => r.data.text).catch(() => '');
   // mostrar ya el tracking; el nombre llega después
   fill(CLS.parseLabel(codes, ''));
   $('nm').value = ''; $('nm').placeholder = 'Leyendo nombre…'; $('wt').value = '';
@@ -318,8 +343,24 @@ $('shot').onclick = async () => {
   $('res').classList.remove('hidden');
   if (last.tracking) $('wt').focus();
   st('Escribe el peso. Leyendo el nombre…');
-  const text = await ocr;
+  let text = await ocr;
   if (id !== scanId) return;
+  // Si el nombre no salió claro, probar la foto de lado y al revés, y quedarse con la mejor
+  {
+    let r0 = CLS.parseLabel(codes, text, { known }), best = { sc: textScore(r0, text), text, turn, img: upright };
+    if (r0.nameScore < 2.5 && !r0.msGroup && r0.search !== 'CoreONE') {
+      for (const extra of [90, 270, 180]) {
+        st('Escribe el peso. Probando la etiqueta en otro ángulo…');
+        const img = rotate(c, turn + extra);
+        const t = await worker.recognize(prepForOCR(img), { rotateAuto: true }).then(r => r.data.text).catch(() => '');
+        if (id !== scanId) return;
+        const rr = CLS.parseLabel(codes, t, { known }), sc = textScore(rr, t);
+        if (sc > best.sc) best = { sc, text: t, turn: turn + extra, img };
+        if (rr.nameScore >= 2.5 && sc >= 3.5) break;
+      }
+    }
+    text = best.text; upright = best.img;
+  }
   let r = CLS.parseLabel(codes, text, { known });
   // Si el nombre no salió claro, segunda lectura: foto en blanco y negro, más grande,
   // y en modo "texto suelto" (mejor para etiquetas con letras regadas)
@@ -328,7 +369,7 @@ $('shot').onclick = async () => {
     let text2 = '';
     try {
       await worker.setParameters({ tessedit_pageseg_mode: '11' });
-      text2 = (await worker.recognize(prepBW(c))).data.text;
+      text2 = (await worker.recognize(prepBW(upright), { rotateAuto: true })).data.text;
     } catch (e) {}
     try { await worker.setParameters({ tessedit_pageseg_mode: '3' }); } catch (e) {}
     if (id !== scanId) return;
