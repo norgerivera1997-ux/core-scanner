@@ -254,6 +254,50 @@
       && !/[a-z][A-Z]/.test(w));                         // mayúsculas en medio = basura
   }
 
+
+  // ---------- Clientes de ORION SERVICES (grupo GEO) ----------
+  // Si la etiqueta trae uno de estos nombres, en Core Hub se escribe "Orion Services".
+  const ORION_CLIENT = 'Orion Services';
+  const ORION_NAMES = [
+    'Ruel Simon', 'Aseef Balmacoon', 'Patrice Sudarsan', 'Rehanna Alli', 'Fizal Jameer',
+    'Paul Roopnarine', 'Imran Mohamed', 'Mark Singh', 'Shakeem Huzifah', 'Mary Dublin',
+    'Sahadeo Raghunanan', 'R M Lindore', 'Fawwaz Mohamed', 'Beshkumar Sudarsan'
+  ];
+  function lev(a, b) {
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+    for (let j = 1; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    return d[a.length][b.length];
+  }
+  // OCR → letras: 0→O, 1→I, 5→S, 8→B…
+  const ocrLetters = s => s.toUpperCase().replace(/0/g, 'O').replace(/[1|!]/g, 'I').replace(/5/g, 'S').replace(/8/g, 'B').replace(/[^A-Z\s]/g, ' ');
+  const near = (w, t) => w === t || (t.length >= 4 && Math.abs(w.length - t.length) <= 2 && lev(w, t) <= (t.length >= 7 ? 2 : 1));
+  function findOrion(text) {
+    for (const raw of text.split(/\n/)) {
+      const line = ocrLetters(raw);
+      const words = line.split(/\s+/).filter(Boolean);
+      const glued = line.replace(/\s+/g, '');
+      for (const full of ORION_NAMES) {
+        const parts = full.toUpperCase().split(' ');
+        const last = parts[parts.length - 1], first = parts[0];
+        if (parts.length === 3) {                     // R. M. Lindore: basta el apellido
+          if (words.some(w => near(w, last))) return full;
+          continue;
+        }
+        const li = words.findIndex(w => near(w, last));
+        if (li >= 0 && words.some((w, k) => k !== li && near(w, first))) return full;
+        // nombre pegado: "RUELSIMON", "AIRRUELSIMON"
+        if (glued.length >= 8) {
+          const target = first + last;
+          for (let k = 0; k + target.length - 1 <= glued.length; k++)
+            if (lev(glued.substr(k, target.length), target) <= (target.length >= 12 ? 1 : 0)) return full;
+        }
+      }
+    }
+    return '';
+  }
+
   // ---------- Nombre + apellido limpios ----------
   // Del texto leído saca solo las palabras que parecen nombre o apellido y descarta
   // la basura (OCEAN, AIR, grupo, letras sueltas, CORE, palabras ilegibles…).
@@ -314,6 +358,12 @@
     const notes = [];
     if (tr.review) notes.push(tr.review);
     if (!nm.search && !nm.ms) notes.push('No encontré el nombre del cliente');
+    // Clientes de Orion Services → se busca "Orion Services" (grupo GEO)
+    const orion = findOrion(text);
+    if (orion) {
+      nm.search = ORION_CLIENT; nm.name = ORION_CLIENT; nm.group = 'GEO'; nm.ms = false; unsure = false;
+      notes.push(orion + ' es de ' + ORION_CLIENT);
+    }
     // Grupo MS: si no hay nombre, o si en Core Hub no aparece, el cliente es Steffie Mando
     if (nm.ms && !nm.search) { nm.search = MS_CLIENT; nm.name = MS_CLIENT; unsure = false; }
     if (nm.ms) notes.push('Grupo MS (PBM): si el cliente no sale en Core Hub, se usa ' + MS_CLIENT);
