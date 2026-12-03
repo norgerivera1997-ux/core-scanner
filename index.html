@@ -27,6 +27,7 @@ input,select{font:inherit;font-size:16px;width:100%;padding:10px;border-radius:1
 .live.ok{background:rgba(47,191,113,.85);color:#06140c;font-weight:600}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .chips button.opt{background:#13324a;border-color:#2f6fa3;font-weight:600}
+.chips button.sel{background:var(--acc);color:#111;border-color:var(--acc);font-weight:700}
 .chips button{width:auto;min-height:36px;padding:6px 10px;margin:0;font-size:13px;font-weight:500;background:#0c131a;border:1px solid #2c3b4a}
 small{color:var(--mut)}
 </style>
@@ -56,6 +57,8 @@ small{color:var(--mut)}
     <input id="nm">
     <div class="chips" id="nmOpts"></div>
     <div class="chips" id="nmWords"></div>
+    <label>Grupo (para la descripción)</label>
+    <div class="chips" id="grp"></div>
     <label for="wt">Peso (lbs)</label>
     <input id="wt" inputmode="decimal" placeholder="Ej: 2.5">
     <div id="notes" class="status warn"></div>
@@ -254,12 +257,23 @@ function readBarcodesJS(canvas) {
   return [...out];
 }
 
-let scanId = 0;
+let scanId = 0, group = '';
+function drawGroups() {
+  $('grp').innerHTML = '';
+  for (const g of ['PBM', 'DSR', 'GEO', 'JALEX']) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = g;
+    if (g === group) b.className = 'sel';
+    b.onclick = () => { group = g; drawGroups(); };
+    $('grp').appendChild(b);
+  }
+}
 function fill(r, keepName) {
   last = r;
   $('sup').value = r.supplierId || '';
   $('trk').value = r.tracking;
   if (!keepName) $('nm').value = r.search;
+  if (!group && r.group) group = r.group;
+  drawGroups();
   $('nmOpts').innerHTML = '';
   for (const o of (r.nameOptions || [])) {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'opt'; b.textContent = o;
@@ -299,6 +313,7 @@ $('shot').onclick = async () => {
   // mostrar ya el tracking; el nombre llega después
   fill(CLS.parseLabel(codes, ''));
   $('nm').value = ''; $('nm').placeholder = 'Leyendo nombre…'; $('wt').value = '';
+  group = ''; drawGroups();
   $('notes').textContent = '';
   $('res').classList.remove('hidden');
   if (last.tracking) $('wt').focus();
@@ -345,8 +360,10 @@ $('again').onclick = () => { $('res').classList.add('hidden'); resetScan(); st('
 $('send').onclick = async () => {
   const sel = $('sup');
   const msg = { v: 1, at: Date.now(), supplierId: sel.value, supplier: sel.options[sel.selectedIndex].text,
-    tracking: $('trk').value.trim(), search: $('nm').value.trim(), fullName: last ? last.name : '', pickOnPC: !!(last && last.nameUnsure), group: last ? last.group : '', msGroup: !!(last && last.msGroup), fallbackClient: last ? (last.fallbackClient || '') : '', weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [] };
+    tracking: $('trk').value.trim(), search: $('nm').value.trim(), fullName: last ? last.name : '', pickOnPC: !!(last && last.nameUnsure), group: group || (last ? last.group : ''),
+    description: group === 'PBM' ? 'General Cargo' : group ? 'Personal Effects' : '', msGroup: !!(last && last.msGroup), fallbackClient: last ? (last.fallbackClient || '') : '', weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [] };
   if (!msg.supplierId || !msg.tracking || !msg.search) { st('Falta el supplier, el tracking o el cliente.', 'err'); return; }
+  if (!msg.group && !msg.msGroup && msg.search !== 'Orion Services') { st('Toca el grupo (PBM, DSR, GEO o JALEX) para que se ponga la descripción.', 'err'); return; }
   if (!/^\d+(\.\d+)?$/.test(msg.weight)) { st('Escribe el peso.', 'err'); $('wt').focus(); return; }
   $('send').disabled = true;
   try {
