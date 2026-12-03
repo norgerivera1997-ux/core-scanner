@@ -218,6 +218,11 @@ function fill(r, keepName) {
     b.onclick = () => { $('nm').value = w; };
     $('nmWords').appendChild(b);
   }
+  if (r.msGroup && r.search !== r.fallbackClient) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = r.fallbackClient;
+    b.onclick = () => { $('nm').value = r.fallbackClient; };
+    $('nmWords').appendChild(b);
+  }
   $('alts').innerHTML = '';
   for (const alt of r.candidates.slice(0, 6)) {
     const b = document.createElement('button'); b.type = 'button'; b.textContent = alt;
@@ -260,7 +265,7 @@ $('again').onclick = () => { $('res').classList.add('hidden'); resetScan(); st('
 $('send').onclick = async () => {
   const sel = $('sup');
   const msg = { v: 1, at: Date.now(), supplierId: sel.value, supplier: sel.options[sel.selectedIndex].text,
-    tracking: $('trk').value.trim(), search: $('nm').value.trim(), fullName: last ? last.name : '', pickOnPC: !!(last && last.nameUnsure), group: last ? last.group : '', weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [] };
+    tracking: $('trk').value.trim(), search: $('nm').value.trim(), fullName: last ? last.name : '', pickOnPC: !!(last && last.nameUnsure), group: last ? last.group : '', msGroup: !!(last && last.msGroup), fallbackClient: last ? (last.fallbackClient || '') : '', weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [] };
   if (!msg.supplierId || !msg.tracking || !msg.search) { st('Falta el supplier, el tracking o el cliente.', 'err'); return; }
   if (!/^\d+(\.\d+)?$/.test(msg.weight)) { st('Escribe el peso.', 'err'); $('wt').focus(); return; }
   $('send').disabled = true;

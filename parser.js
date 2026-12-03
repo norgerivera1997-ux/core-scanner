@@ -7,6 +7,7 @@
     'Lasership': 85, 'SwiftX': 1003, 'Ups': 33, 'USPS': 32, 'UniUni': 594,
     'SpeedX': 522, 'Veho': 521, 'ONTRAC': 7181
   };
+  const MS_CLIENT = 'Steffie Mando'; // cliente de PBM para el grupo MS cuando el nombre no sale
   const NOISE = /\b(A[I1L|]R|[O0]C[E3]A[NM]|SHIP\s*TO:?|TO:?|DELIVER\s*TO:?)\b/gi;
 
   function clean(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
@@ -149,8 +150,29 @@
     return clean(s.replace(/^[.\-' ]+|[.\-' ]+$/g, ''));
   }
 
+  // Grupo MS (pertenece a PBM). Solo cuenta si va junto a OCEAN/AIR o al inicio de la línea
+  // sin punto (para no confundirlo con "Ms." de señora ni con MS de Mississippi).
+  const MS_RE = /(?:^|[^A-Z])(M[S5])\s*(?=[O0]C[E3]A[NM]|A[I1L|]R)|(?:[O0]C[E3]A[NM]|A[I1L|]R)\s*(M[S5])(?![A-Z.])|^(M[S5])(?=\s+[A-Za-z]{3})/i;
+  function findMS(lines) {
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      if (/\b[A-Z]{3,}[ ,]+MS\s+\d{5}/i.test(l)) continue;      // "JACKSON, MS 39201" = dirección
+      const m = l.match(MS_RE);
+      if (!m) continue;
+      const g = m[1] || m[2] || m[3];
+      const at = m.index + m[0].toUpperCase().lastIndexOf(g.toUpperCase());
+      let name = cleanName(l.slice(at + g.length));
+      if (name.length < 3) name = cleanName(l.slice(0, at));
+      if (name.length < 3 && lines[i + 1] && !/\d{3,}/.test(lines[i + 1])) name = cleanName(lines[i + 1]);
+      return { group: 'PBM', ms: true, name: name.length >= 3 ? name : '', search: name.length >= 3 ? name : '' };
+    }
+    return null;
+  }
+
   function findName(text) {
     const lines = text.split(/\n/).map(clean).filter(Boolean);
+    const ms = findMS(lines);
+    if (ms) return ms;
     // 1) Línea con el grupo (PBM, DSR, GEO, JALEX/JLX)
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i];
@@ -291,18 +313,22 @@
     }
     const notes = [];
     if (tr.review) notes.push(tr.review);
-    if (!nm.search) notes.push('No encontré el nombre del cliente');
+    if (!nm.search && !nm.ms) notes.push('No encontré el nombre del cliente');
+    // Grupo MS: si no hay nombre, o si en Core Hub no aparece, el cliente es Steffie Mando
+    if (nm.ms && !nm.search) { nm.search = MS_CLIENT; nm.name = MS_CLIENT; unsure = false; }
+    if (nm.ms) notes.push('Grupo MS (PBM): si el cliente no sale en Core Hub, se usa ' + MS_CLIENT);
     if (unsure) notes.push('El nombre no se leyó claro: se busca una sola palabra, elige el cliente en la PC');
     // otros códigos que podrían ser el tracking, para elegir con un toque
     const candidates = codes.filter(c => c !== tr.tracking && c.length >= 8 && c.length <= 40);
     return {
       supplier: tr.supplier, supplierId: SUPPLIERS[tr.supplier] || null,
       tracking: tr.tracking, name: nm.name, search: nm.search, group: nm.group,
+      msGroup: !!nm.ms, fallbackClient: nm.ms ? MS_CLIENT : '',
       needsReview: notes.length > 0, notes, codes, candidates,
       nameWords: unsure ? nameWords(nm.name) : [], nameUnsure: unsure
     };
   }
 
-  root.CLS = { parseLabel, SUPPLIERS, bestWord, nameWords, nameLooksGood, fullNameFrom };
+  root.CLS = { MS_CLIENT, parseLabel, SUPPLIERS, bestWord, nameWords, nameLooksGood, fullNameFrom };
   if (typeof module !== 'undefined') module.exports = root.CLS;
 })(typeof window !== 'undefined' ? window : globalThis);
