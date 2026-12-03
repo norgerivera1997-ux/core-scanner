@@ -45,10 +45,10 @@ small{color:var(--mut)}
 <div class="cam" id="cam" style="margin-top:12px"><video id="v" playsinline muted autoplay></video><div class="live" id="live">Agrega trackings y apunta a los paquetes</div></div>
 <div class="card"><small>Apunta la cámara al código de barras de cada paquete. <b style="color:var(--ok)">Verde</b> = está en tu lista. <b style="color:var(--bad)">Rojo</b> = no está.</small></div>
 
-<div id="found" class="hidden"><b>¡ENCONTRADO!</b><div id="foundTrk"></div><button id="ok">Seguir buscando</button></div>
+<div id="found" class="hidden"><b>¡ENCONTRADO!</b><div id="foundTrk"></div><small id="foundRead" style="color:#eafff1;margin-top:10px;word-break:break-all"></small><button id="ok">Seguir buscando</button></div>
 
 <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js"></script>
-<script src="parser.js?v=buscar1"></script>
+<script src="parser.js?v=buscar2"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -56,8 +56,10 @@ const FORMATS = ['Code128', 'Code39', 'ITF', 'EAN-13', 'UPC-A', 'DataMatrix', 'Q
 const KEY = 'cls_lost';
 let lost = []; try { lost = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) {}
 const norm = x => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-// igual, o uno dentro del otro (FedEx: 12 dígitos dentro del código largo; USPS: 420+zip delante)
-const same = (a, b) => a === b || (b.length >= 10 && a.includes(b)) || (a.length >= 10 && b.includes(a));
+// a = código leído, b = tracking de la lista. Coincide si es igual, o si el código largo TERMINA
+// con el tracking (FedEx: los 12 dígitos van al final del código largo; USPS: 420+zip delante).
+// Nunca al revés (un código corto dentro de un tracking largo daba falsos "encontrado").
+const same = (a, b) => a === b || (b.length >= 10 && a.length > b.length && a.endsWith(b));
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 function save() { try { localStorage.setItem(KEY, JSON.stringify(lost)); } catch (e) {} draw(); }
@@ -75,7 +77,8 @@ $('add').onclick = () => {
   $('live').textContent = lost.some(l => !l.found) ? 'Buscando… apunta a un código de barras' : 'Agrega trackings y apunta a los paquetes';
 };
 $('clear').onclick = () => { if (!lost.length || confirm('¿Borrar la lista de trackings?')) { lost = []; save(); } };
-$('ok').onclick = () => { $('found').classList.add('hidden'); seen.clear(); };
+$('ok').onclick = () => { $('found').classList.add('hidden'); seen.clear(); pause = Date.now() + 3000; };
+let pause = 0, pending = '', pendingN = 0; // pausa tras cerrar el aviso; confirmar en 2 lecturas seguidas
 
 function beep(ok) {
   try {
@@ -104,10 +107,16 @@ function showRed(t) {
 function check(codes) {
   if (!codes.length || !lost.length || !$('found').classList.contains('hidden')) return;
   const now = Date.now();
+  if (now < pause) return;
   for (const c of codes) {
     const n = norm(c); if (n.length < 6) continue;
     const hit = lost.find(l => sameT(n, l));
     if (hit) {
+      // hay que verlo en dos lecturas seguidas para evitar errores de lectura
+      if (pending !== n) { pending = n; pendingN = 1; return; }
+      if (++pendingN < 2) return;
+      pending = ''; pendingN = 0;
+      $('foundRead').textContent = 'Código leído: ' + c;
       if (!hit.found) { hit.found = now; save(); }
       $('cam').className = 'cam yes';
       $('foundTrk').textContent = hit.t;
@@ -118,6 +127,7 @@ function check(codes) {
       return;
     }
   }
+  pending = ''; pendingN = 0;
   // ninguno coincide: rojo con el tracking del paquete (una vez por paquete cada pocos segundos)
   const r = window.CLS ? CLS.parseLabel(codes, '') : null;
   const t = r && r.tracking && r.tracking !== 'delivery by Walmart' ? r.tracking : (codes.find(c => c.length >= 10) || codes[0]);
