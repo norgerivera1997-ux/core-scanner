@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><title>Core Logistic Scanner</title>
+<style>
+body{margin:0;font:14px/1.4 system-ui,sans-serif;background:#0f1720;color:#eef3f7;padding:12px}
+h1{font-size:16px;margin:0 0 10px}
+.code{font:700 26px/1.2 ui-monospace,monospace;letter-spacing:3px;background:#18232f;border-radius:10px;padding:10px;text-align:center;user-select:all}
+.mut{color:#93a4b3;font-size:12px}
+.card{background:#18232f;border-radius:10px;padding:10px;margin-top:10px}
+.item{border-top:1px solid #2c3b4a;padding:6px 0}
+.item:first-child{border-top:0}
+button{font:inherit;font-weight:600;border:0;border-radius:8px;padding:8px 10px;margin-top:6px;background:#ff7a1a;color:#111;cursor:pointer}
+button.sec{background:#2c3b4a;color:#eef3f7}
+.ok{color:#2fbf71}.warn{color:#ff7a1a}.err{color:#ff5a5a}
+#conn::before{content:"●  ";}
+</style></head><body>
+<h1>Core Logistic Scanner</h1>
+<div class="card" id="printer"></div>
+<div class="mut">Código para el iPhone:</div>
+<div class="code" id="code">…</div>
+<div class="mut" id="conn">Conectando…</div>
+<div class="card"><b>Paquete actual</b><div id="cur" class="mut">Esperando un escaneo del iPhone.</div><div id="pick"></div></div>
+<div class="card"><b>En cola</b> <span id="qn" class="mut">0</span><div id="queue"></div></div>
+<details class="card"><summary><b>Clientes de Orion Services</b> <span id="on" class="mut"></span></summary>
+  <div class="mut">Un nombre por línea, como sale en la etiqueta (el orden de las palabras no importa). Si escaneo uno de estos, pongo "Orion Services".</div>
+  <textarea id="orion" rows="8" style="width:100%;box-sizing:border-box;margin-top:6px;padding:6px;border-radius:6px;border:1px solid #2c3b4a;background:#0c131a;color:#eef3f7;font:inherit"></textarea>
+  <button id="osave">Guardar lista</button> <span id="osaved" class="ok"></span>
+</details>
+<div class="card"><button class="sec" id="newcode">Generar código nuevo</button></div>
+<script src="sidepanel.js"></script>
+</body></html>

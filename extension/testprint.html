@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><title>Prueba de impresora – Core Logistic Scanner</title>
+<style>
+@page{size:4in 6in;margin:0}
+body{margin:0;font:16px system-ui,sans-serif}
+.label{width:4in;height:6in;box-sizing:border-box;padding:.3in;border:2px dashed #000;display:flex;flex-direction:column;justify-content:space-between}
+h1{font-size:28px;margin:0}
+.bars{height:1in;background:repeating-linear-gradient(90deg,#000 0 3px,#fff 3px 5px,#000 5px 6px,#fff 6px 10px)}
+.no-print{padding:16px;font:15px system-ui;background:#fff3e8}
+@media print{.no-print{display:none}}
+</style></head><body>
+<div class="no-print">En la ventana de imprimir, en <b>Destino</b>, elige la impresora de labels y toca <b>Imprimir</b>. Chrome la recordará para los próximos labels.</div>
+<div class="label">
+  <h1>PRUEBA DE IMPRESORA</h1>
+  <div>Core Logistic Scanner<br>Si este papel salió en la impresora de labels, vuelve al panel y toca <b>Sí, es esta</b>.</div>
+  <div class="bars"></div>
+  <div id="d"></div>
+</div>
+<script src="testprint.js"></script>
+</body></html>

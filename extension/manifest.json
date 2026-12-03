@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "Core Logistic Scanner",
+  "version": "0.4.0",
+  "description": "Recibe los escaneos del iPhone y llena el formulario Received For de Core Hub.",
+  "permissions": [
+    "sidePanel",
+    "storage",
+    "scripting",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://corehub.biz/*",
+    "https://ntfy.sh/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "action": {
+    "default_title": "Core Logistic Scanner",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://corehub.biz/admin/received/for*"
+      ],
+      "js": [
+        "autoprint.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ],
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}
