@@ -18,7 +18,19 @@ button.sec{background:#2c3b4a;color:#eef3f7}
 <div class="mut">Código para el iPhone:</div>
 <div class="code" id="code">…</div>
 <div class="mut" id="conn">Conectando…</div>
-<div class="card"><b>Clientes de Core Hub</b> <span id="cln" class="mut"></span><div id="clst" class="mut">Cargando…</div><button class="sec" id="clsync">Actualizar lista</button></div>
+<div class="card"><b>Clientes de Core Hub</b> <span id="cln" class="mut"></span><div id="clst" class="mut">Cargando…</div>
+  <button class="sec" id="clnew">Buscar nuevos (rápido)</button> <button class="sec" id="clsync">Descargar todo</button> <button id="clstop" style="display:none;background:#ff5a5a">Detener</button>
+  <div class="mut" style="margin-top:4px">La lista también se actualiza sola cada 24 h.</div>
+</div>
+<details class="card" id="mcard"><summary><b>Agregar clientes a mano</b> <span id="mn" class="mut"></span></summary>
+  <div class="mut">Para no esperar la descarga: escribe el nombre como sale en Core Hub y su grupo.</div>
+  <input id="mname" placeholder="Nombre del cliente (ej. Choice Carlos)" style="width:100%;box-sizing:border-box;margin-top:6px;padding:6px;border-radius:6px;border:1px solid #2c3b4a;background:#0c131a;color:#eef3f7;font:inherit">
+  <select id="mgroup" style="margin-top:6px;padding:6px;border-radius:6px;border:1px solid #2c3b4a;background:#0c131a;color:#eef3f7;font:inherit">
+    <option value="">Grupo…</option><option>PBM</option><option>DSR</option><option>GEO</option><option>JALEX</option><option value="FIS">PBM · FIS / FT (descripción a mano)</option>
+  </select>
+  <button id="madd">Agregar</button> <span id="mmsg"></span>
+  <div id="mlist" style="margin-top:6px"></div>
+</details>
 <div class="card"><b>Paquete actual</b><div id="cur" class="mut">Esperando un escaneo del iPhone.</div><div id="pick"></div></div>
 <div class="card"><b>En cola</b> <span id="qn" class="mut">0</span><div id="queue"></div></div>
 <details class="card"><summary><b>Clientes de Orion Services</b> <span id="on" class="mut"></span></summary>

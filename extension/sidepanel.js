@@ -42,7 +42,8 @@ function isOrion(scan) {
 // y con ella corrige el nombre que leyó el iPhone y pone el grupo según el agente del cliente.
 // Así ningún teléfono necesita configurarse: todo vive en la PC.
 let learned = {}; // grupos que se aprendieron escaneando (cliente → PBM/DSR/GEO/JALEX)
-let clientRows = [], clientsAt = 0, knownNames = [], knownGroups = {}, knownFis = new Set(), syncing = false;
+let clientRows = [], clientsAt = 0, knownNames = [], knownGroups = {}, knownFis = new Set(), syncing = false, stopSync = false;
+let manual = []; // clientes agregados a mano: [{ name, group }] (group: PBM/DSR/GEO/JALEX/FIS)
 function agentGroup(a) {
   const u = up(a).replace(/[^A-Z]/g, '');
   if (u.includes('SHIPME') || u === 'JALEX') return 'JALEX';
@@ -74,6 +75,40 @@ function buildKnown() {
   knownNames = names; knownFis = new Set([...knownFis].filter(k => seen.has(k)));
   knownGroups = {};
   for (const [k, g] of seen) if (g && g !== '?') knownGroups[k] = g;
+  // los clientes agregados a mano mandan sobre la lista descargada
+  for (const m of manual) {
+    const n = cleanClient(m.name) || m.name.trim(), k = n.toLowerCase();
+    if (!seen.has(k)) knownNames.push(n);
+    knownGroups[k] = m.group === 'FIS' ? 'PBM' : m.group;
+    if (m.group === 'FIS') knownFis.add(k); else knownFis.delete(k);
+  }
+}
+function renderManual() {
+  $('mn').textContent = manual.length ? `(${manual.length})` : '';
+  $('mlist').innerHTML = manual.map((m, i) => `<div class="item">${esc(m.name)} <span class="mut">· ${m.group === 'FIS' ? 'PBM (FIS/FT)' : esc(m.group)}</span> <button class="sec" data-del="${i}" style="padding:2px 8px;margin:0 0 0 6px">Quitar</button></div>`).join('');
+}
+$('mlist').onclick = async e => {
+  const i = e.target.dataset && e.target.dataset.del; if (i === undefined) return;
+  manual.splice(+i, 1); await chrome.storage.local.set({ manual }); buildKnown(); renderManual();
+};
+$('madd').onclick = async () => {
+  const name = $('mname').value.replace(/\s+/g, ' ').trim(), group = $('mgroup').value;
+  const say = (t, c) => { $('mmsg').innerHTML = `<span class="${c}">${t}</span>`; setTimeout(() => $('mmsg').textContent = '', 2500); };
+  if (name.split(' ').length < 2) return say('Escribe nombre y apellido.', 'warn');
+  if (!group) return say('Elige el grupo.', 'warn');
+  manual = manual.filter(m => m.name.toLowerCase() !== name.toLowerCase());
+  manual.unshift({ name, group });
+  await chrome.storage.local.set({ manual });
+  buildKnown(); renderManual();
+  $('mname').value = ''; $('mgroup').value = ''; $('mname').focus();
+  say('Agregado ✓', 'ok');
+};
+$('mname').onkeydown = e => { if (e.key === 'Enter') $('madd').click(); };
+function setSyncing(on) {
+  syncing = on;
+  $('clstop').style.display = on ? '' : 'none';
+  $('clnew').disabled = $('clsync').disabled = on;
+  $('clnew').style.opacity = $('clsync').style.opacity = on ? .5 : 1;
 }
 function renderClients(msg) {
   $('cln').textContent = clientRows.length ? `(${clientRows.length.toLocaleString()}${Object.keys(learned).length ? ' · ' + Object.keys(learned).length + ' grupos aprendidos' : ''})` : '';
@@ -119,7 +154,8 @@ async function syncClients(full) {
   const ok = tabs.filter(t => t.status === 'complete' && !isLogin(t.url));
   const tab = ok.find(t => isFormUrl(t.url)) || ok[0];
   if (!tab) { renderClients(clientRows.length ? '' : '<span class="warn">Abre Core Hub (con tu sesión) para descargar la lista.</span>'); return; }
-  syncing = true;
+  setSyncing(true); stopSync = false;
+  if (!full) renderClients('Buscando clientes nuevos…');
   try {
     full = full || !clientRows.length;
     const byCode = new Map(clientRows.map(r => [r[0], r]));
@@ -129,32 +165,38 @@ async function syncClients(full) {
     const max = first.maxPage || 1;
     let got = first.res[1];
     if (full) {
-      for (let p = 2; p <= max + 3; p += 40) {
+      for (let p = 2; p <= max + 3 && !stopSync; p += 40) {
         renderClients(`Descargando clientes… ${Math.min(100, Math.round(p / max * 100))}%`);
         const pages = []; for (let k = p; k < p + 40 && k <= max + 3; k++) pages.push(k);
         const r = await fetchPages(tab, pages);
         if (r.login) { renderClients('<span class="warn">Se cerró la sesión de Core Hub.</span>'); return; }
         for (const k of pages) got = got.concat(r.res[k] || []);
       }
-      byCode.clear();
+      if (!stopSync) byCode.clear(); // si lo detuviste, se guarda lo que bajó sin borrar la lista vieja
     } else {
       // nuevos: seguir páginas hasta encontrar una sin clientes nuevos
-      for (let p = 2; p <= max && got.some(r => !byCode.has(r[0])); p++) {
+      for (let p = 2; p <= max && !stopSync && got.some(r => !byCode.has(r[0])); p++) {
         const r = await fetchPages(tab, [p]);
         const rows = r.res[p] || []; got = got.concat(rows);
         if (!rows.some(x => !byCode.has(x[0]))) break;
       }
     }
+    const before = byCode.size;
     for (const r of got) byCode.set(r[0], r);
+    const added = Math.max(0, byCode.size - before);
     clientRows = [...byCode.values()].sort((a, b) => b[0] - a[0]);
     clientsAt = Date.now();
     await chrome.storage.local.set({ clientRows, clientsAt });
-    buildKnown(); renderClients();
+    buildKnown();
+    renderClients(stopSync ? `<span class="warn">Detenido.</span> Guardé lo que se alcanzó a descargar (${got.length.toLocaleString()} clientes).`
+      : !full ? `<span class="ok">Listo ✓</span> ${added ? added + ' cliente' + (added > 1 ? 's' : '') + ' nuevo' + (added > 1 ? 's' : '') : 'No hay clientes nuevos'}.` : '');
   } catch (x) {
     renderClients(`<span class="err">No pude actualizar la lista: ${esc(x.message)}</span>`);
-  } finally { syncing = false; }
+  } finally { setSyncing(false); stopSync = false; }
 }
 $('clsync').onclick = () => syncClients(true);
+$('clnew').onclick = () => syncClients(false);
+$('clstop').onclick = () => { stopSync = true; renderClients('Deteniendo…'); };
 // Corrige el nombre con la lista: solo si un cliente coincide claramente
 function fromList(scan) {
   if (!knownNames.length) return null;
@@ -173,8 +215,8 @@ function newCode() {
 }
 
 async function init() {
-  const s = await chrome.storage.local.get(['code', 'queue', 'printerOk', 'printerName', 'orion', 'clientRows', 'clientsAt', 'learned']);
-  learned = s.learned || {};
+  const s = await chrome.storage.local.get(['code', 'queue', 'printerOk', 'printerName', 'orion', 'clientRows', 'clientsAt', 'learned', 'manual']);
+  learned = s.learned || {}; manual = s.manual || []; renderManual();
   clientRows = s.clientRows || []; clientsAt = s.clientsAt || 0; buildKnown(); renderClients();
   printerOk = !!s.printerOk; printerName = s.printerName || '';
   orion = s.orion || [];
