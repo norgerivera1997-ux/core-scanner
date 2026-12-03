@@ -1,5 +1,9 @@
 // Core Logistic Scanner – panel lateral de la extensión
-const FORM_URL = 'https://corehub.biz/admin/received/for';
+// Funciona con cualquier usuario de Core Hub: no se asume la ruta /admin/,
+// se usa la que tenga la pestaña abierta (cada tipo de cuenta puede tener la suya).
+const isFormUrl = u => /^https:\/\/corehub\.biz\/.*received\/for/i.test(u || '');
+const isLogin = u => /\/login/i.test(u || '');
+const prefixOf = u => { try { const seg = new URL(u).pathname.split('/').filter(Boolean)[0]; return seg && !/^received$/i.test(seg) ? '/' + seg : ''; } catch (e) { return '/admin'; } };
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 let code = '', es = null, queue = [], busy = false, waiting = false, printerOk = false, printerName = '';
@@ -81,12 +85,14 @@ function renderClients(msg) {
 // Lee páginas de Customers desde una pestaña de Core Hub (con tu sesión)
 async function fetchPages(tab, pages) {
   const [{ result }] = await chrome.scripting.executeScript({
-    target: { tabId: tab.id }, args: [pages],
-    func: async (pages) => {
-      let maxPage = 0, i = 0, login = false;
+    target: { tabId: tab.id }, args: [pages, prefixOf(tab.url)],
+    func: async (pages, prefix) => {
+      let maxPage = 0, i = 0, login = false, denied = false;
       const res = {};
       const one = async p => {
-        const r = await fetch('/admin/customers?customers-tablePage=' + p, { credentials: 'include' });
+        let r = await fetch(prefix + '/customers?customers-tablePage=' + p, { credentials: 'include' });
+        if (r.status === 404 && prefix !== '/admin') r = await fetch('/admin/customers?customers-tablePage=' + p, { credentials: 'include' });
+        if (r.status === 401 || r.status === 403) { denied = true; return []; }
         if (!r.ok) throw new Error('HTTP ' + r.status);
         if (/\/login/.test(r.url)) { login = true; return []; }
         const d = new DOMParser().parseFromString(await r.text(), 'text/html');
@@ -101,7 +107,7 @@ async function fetchPages(tab, pages) {
       };
       const w = async () => { while (i < pages.length) { const p = pages[i++]; for (let a = 0; a < 3; a++) { try { res[p] = await one(p); break; } catch (e) {} } } };
       await Promise.all([w(), w(), w(), w()]);
-      return { res, maxPage, login };
+      return { res, maxPage, login, denied };
     }
   });
   return result;
@@ -109,14 +115,16 @@ async function fetchPages(tab, pages) {
 // full = toda la lista; si no, solo los clientes nuevos (salen primero en la página 1)
 async function syncClients(full) {
   if (syncing) return;
-  const tabs = await chrome.tabs.query({ url: 'https://corehub.biz/admin/*' });
-  const tab = tabs.find(t => t.status === 'complete' && !/\/login/.test(t.url));
+  const tabs = await chrome.tabs.query({ url: 'https://corehub.biz/*' });
+  const ok = tabs.filter(t => t.status === 'complete' && !isLogin(t.url));
+  const tab = ok.find(t => isFormUrl(t.url)) || ok[0];
   if (!tab) { renderClients(clientRows.length ? '' : '<span class="warn">Abre Core Hub (con tu sesión) para descargar la lista.</span>'); return; }
   syncing = true;
   try {
     full = full || !clientRows.length;
     const byCode = new Map(clientRows.map(r => [r[0], r]));
     const first = await fetchPages(tab, [1]);
+    if (first.denied) { renderClients(clientRows.length ? '<span class="warn">Este usuario de Core Hub no puede ver la sección Customers; uso la lista guardada.</span>' : '<span class="warn">Este usuario de Core Hub no puede ver la sección Customers. El escáner sigue funcionando: busca cada cliente directo en el formulario.</span>'); return; }
     if (first.login || !first.res[1] || !first.res[1].length) { renderClients('<span class="warn">Inicia sesión en Core Hub para actualizar la lista.</span>'); return; }
     const max = first.maxPage || 1;
     let got = first.res[1];
@@ -225,7 +233,7 @@ $('newcode').onclick = async () => {
 };
 
 async function formTab() {
-  const tabs = await chrome.tabs.query({ url: 'https://corehub.biz/admin/received/for*' });
+  const tabs = (await chrome.tabs.query({ url: 'https://corehub.biz/*' })).filter(t => isFormUrl(t.url));
   return tabs.find(t => t.active) || tabs[0] || null;
 }
 
@@ -284,10 +292,28 @@ async function findCustomers(tab, search) {
     target: { tabId: tab.id },
     args: [search],
     func: async (q) => {
+      // Usa la misma dirección que usa el buscador de clientes del formulario para este usuario
+      const urls = [];
+      try {
+        const s2 = window.jQuery && window.jQuery('#user_id').data('select2');
+        const a = s2 && s2.options && s2.options.options && s2.options.options.ajax;
+        if (a && typeof a.url === 'string') urls.push(a.url);
+      } catch (e) {}
+      const seg = location.pathname.split('/').filter(Boolean)[0];
+      if (seg && seg !== 'received') urls.push('/' + seg + '/get-customers');
+      urls.push('/admin/get-customers');
+      let base = null;
       const get = async s => {
-        const r = await fetch('/admin/get-customers?' + new URLSearchParams({ search: s, page: 1 }), { headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' } });
-        const j = await r.json();
-        return (j.data || []).map(c => ({ id: c.id, name: c.full_name }));
+        for (const u of base ? [base] : [...new Set(urls)]) {
+          const url = new URL(u, location.origin);
+          url.searchParams.set('search', s); url.searchParams.set('q', s); url.searchParams.set('term', s); url.searchParams.set('page', '1');
+          let r; try { r = await fetch(url, { credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' } }); } catch (e) { continue; }
+          if (!r.ok || /\/login/.test(r.url) || !/json/i.test(r.headers.get('content-type') || '')) continue;
+          const j = await r.json().catch(() => null); if (!j) continue;
+          base = u;
+          return (j.data || j.results || []).map(c => ({ id: c.id, name: c.full_name || c.text || c.name || '' })).filter(c => c.id);
+        }
+        throw new Error('Core Hub no deja buscar clientes con este usuario (revisa que la sesión siga abierta y que este usuario pueda elegir clientes en Received For).');
       };
       const w = q.split(/\s+/).filter(Boolean);
       let list = await get(q);
