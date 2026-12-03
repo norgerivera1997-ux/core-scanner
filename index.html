@@ -184,6 +184,25 @@ async function decode(canvas, allowSlow) {
       }
     } catch (e) {}
   }
+  // Etiqueta en diagonal: el lector solo prueba giros de 90°, así que giramos la foto 20° y 40° a cada lado
+  if (!out.length && allowSlow && W && W.readBarcodes) {
+    const k0 = Math.min(1, 1800 / Math.max(canvas.width, canvas.height));
+    let small = canvas;
+    if (k0 < 1) { small = document.createElement('canvas'); small.width = Math.round(canvas.width * k0); small.height = Math.round(canvas.height * k0); small.getContext('2d').drawImage(canvas, 0, 0, small.width, small.height); }
+    for (const k of [20, -20, 40, -40]) {
+      try {
+        const rc = rotate(small, k);
+        const rs = await W.readBarcodes(rc.getContext('2d').getImageData(0, 0, rc.width, rc.height), { formats: FORMATS, tryHarder: true, tryRotate: true, maxNumberOfSymbols: 12 });
+        let best = null;
+        for (const r of rs) if (r.text && r.isValid !== false) {
+          out.push(r.text);
+          if (!/QR|DataMatrix|PDF417|Aztec|MaxiCode/i.test(r.format || '') && typeof r.orientation === 'number' && (!best || r.text.length > best.text.length)) best = r;
+        }
+        if (best) { lastOrient = best.orientation - k; lastOrientLen = best.text.length; }
+        if (out.length) break;
+      } catch (e) {}
+    }
+  }
   if (!out.length && allowSlow && window.ZXing) out.push(...readBarcodesJS(canvas));
   return out;
 }
