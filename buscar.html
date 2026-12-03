@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Buscar paquetes perdidos</title>
+<style>
+:root{--bg:#0f1720;--card:#18232f;--ink:#eef3f7;--mut:#93a4b3;--acc:#ff7a1a;--ok:#2fbf71;--bad:#ff5a5a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,system-ui,sans-serif;padding:env(safe-area-inset-top) 12px calc(env(safe-area-inset-bottom) + 12px)}
+h1{font-size:18px;margin:12px 0}
+a{color:var(--mut)}
+.cam{position:relative;width:100%;aspect-ratio:3/4;background:#000;border-radius:14px;overflow:hidden;border:6px solid transparent;transition:border-color .15s}
+.cam.yes{border-color:var(--ok)}.cam.no{border-color:var(--bad)}
+video{width:100%;height:100%;object-fit:cover}
+.live{position:absolute;left:8px;right:8px;bottom:8px;background:rgba(0,0,0,.65);border-radius:10px;padding:10px;font-size:15px;text-align:center}
+.live.no{background:rgba(255,90,90,.92);color:#fff;font-weight:700;font-size:18px}
+button{font:inherit;font-weight:600;border:0;border-radius:12px;padding:14px;min-height:48px;width:100%;margin-top:10px;background:var(--card);color:var(--ink)}
+button.main{background:var(--acc);color:#111;font-size:19px}
+.card{background:var(--card);border-radius:14px;padding:12px;margin-top:12px}
+textarea{font:inherit;font-size:15px;width:100%;margin-top:8px;padding:10px;border-radius:10px;border:1px solid #2c3b4a;background:#0c131a;color:var(--ink)}
+.row{display:flex;gap:8px}.row>*{flex:1}
+.hidden{display:none}
+small{color:var(--mut)}
+.item{display:flex;justify-content:space-between;gap:8px;border-top:1px solid #2c3b4a;padding:8px 0;font-size:15px;word-break:break-all}
+.item:first-child{border-top:0}.item .ok{color:var(--ok);font-weight:700;white-space:nowrap}
+#found{position:fixed;inset:0;z-index:99;background:#16a34a;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px}
+#found b{font-size:44px;line-height:1.1}#found div{font-size:24px;margin-top:14px;word-break:break-all}
+#found button{background:#fff;color:#16a34a;font-size:20px;margin-top:30px;max-width:320px}
+</style>
+</head>
+<body>
+<h1>🔎 Buscar paquetes perdidos</h1>
+<small>Funciona solo en este teléfono: no se envía nada a la computadora. <a href="./">← Volver al escáner</a></small>
+
+<div class="card">
+  <b>Trackings que buscas</b>
+  <small style="display:block;margin-top:4px">Escribe o pega los números de tracking, uno por línea.</small>
+  <textarea id="txt" rows="5" autocapitalize="characters" autocomplete="off" spellcheck="false"></textarea>
+  <div class="row"><button id="clear">Borrar lista</button><button class="main" id="add">Agregar</button></div>
+  <div id="list" style="margin-top:6px"></div>
+</div>
+
+<div class="cam" id="cam" style="margin-top:12px"><video id="v" playsinline muted autoplay></video><div class="live" id="live">Agrega trackings y apunta a los paquetes</div></div>
+<div class="card"><small>Apunta la cámara al código de barras de cada paquete. <b style="color:var(--ok)">Verde</b> = está en tu lista. <b style="color:var(--bad)">Rojo</b> = no está.</small></div>
+
+<div id="found" class="hidden"><b>¡ENCONTRADO!</b><div id="foundTrk"></div><button id="ok">Seguir buscando</button></div>
+
+<script src="https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js"></script>
+<script src="parser.js?v=buscar1"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const FORMATS = ['Code128', 'Code39', 'ITF', 'EAN-13', 'UPC-A', 'DataMatrix', 'QRCode', 'PDF417', 'MaxiCode'];
+const KEY = 'cls_lost';
+let lost = []; try { lost = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) {}
+const norm = x => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+// igual, o uno dentro del otro (FedEx: 12 dígitos dentro del código largo; USPS: 420+zip delante)
+const same = (a, b) => a === b || (b.length >= 10 && a.includes(b)) || (a.length >= 10 && b.includes(a));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function save() { try { localStorage.setItem(KEY, JSON.stringify(lost)); } catch (e) {} draw(); }
+function draw() {
+  $('list').innerHTML = lost.length
+    ? lost.map(l => `<div class="item"><span>${esc(l.t)}</span>${l.found ? `<span class="ok">✓ ${new Date(l.found).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>` : '<small>buscando</small>'}</div>`).join('')
+    : '<small>La lista está vacía.</small>';
+}
+$('add').onclick = () => {
+  for (const line of $('txt').value.split(/[\n,;]+/)) {
+    const t = line.trim().toUpperCase().replace(/\s+/g, '');
+    if (t.length >= 6 && !lost.some(l => norm(l.t) === norm(t))) lost.push({ t, found: 0 });
+  }
+  $('txt').value = ''; $('txt').blur(); save();
+  $('live').textContent = lost.some(l => !l.found) ? 'Buscando… apunta a un código de barras' : 'Agrega trackings y apunta a los paquetes';
+};
+$('clear').onclick = () => { if (!lost.length || confirm('¿Borrar la lista de trackings?')) { lost = []; save(); } };
+$('ok').onclick = () => { $('found').classList.add('hidden'); seen.clear(); };
+
+function beep(ok) {
+  try {
+    const a = new (window.AudioContext || window.webkitAudioContext)(), t = a.currentTime;
+    const notes = ok ? [1046, 1318, 1568] : [220];
+    notes.forEach((f, i) => {
+      const o = a.createOscillator(), g = a.createGain(), d = i * 0.18;
+      o.type = ok ? 'sine' : 'square'; o.frequency.value = f; o.connect(g); g.connect(a.destination);
+      g.gain.setValueAtTime(0.0001, t + d); g.gain.exponentialRampToValueAtTime(ok ? 0.4 : 0.15, t + d + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + d + (ok ? 0.16 : 0.25));
+      o.start(t + d); o.stop(t + d + 0.3);
+    });
+    setTimeout(() => a.close(), 1200);
+  } catch (e) {}
+}
+
+// códigos ya mostrados en rojo (para no repetir el aviso con el mismo paquete)
+const seen = new Map();
+let redTimer = null;
+function showRed(t) {
+  const cam = $('cam'), live = $('live');
+  cam.className = 'cam no'; live.className = 'live no'; live.textContent = '✗ No está en la lista · ' + t;
+  clearTimeout(redTimer);
+  redTimer = setTimeout(() => { cam.className = 'cam'; live.className = 'live'; live.textContent = 'Buscando… apunta a un código de barras'; }, 1600);
+}
+function check(codes) {
+  if (!codes.length || !lost.length || !$('found').classList.contains('hidden')) return;
+  const now = Date.now();
+  for (const c of codes) {
+    const n = norm(c); if (n.length < 6) continue;
+    const hit = lost.find(l => sameT(n, l));
+    if (hit) {
+      if (!hit.found) { hit.found = now; save(); }
+      $('cam').className = 'cam yes';
+      $('foundTrk').textContent = hit.t;
+      $('found').classList.remove('hidden');
+      if (navigator.vibrate) navigator.vibrate([300, 120, 300, 120, 300]);
+      beep(true);
+      setTimeout(() => { $('cam').className = 'cam'; }, 1500);
+      return;
+    }
+  }
+  // ninguno coincide: rojo con el tracking del paquete (una vez por paquete cada pocos segundos)
+  const r = window.CLS ? CLS.parseLabel(codes, '') : null;
+  const t = r && r.tracking && r.tracking !== 'delivery by Walmart' ? r.tracking : (codes.find(c => c.length >= 10) || codes[0]);
+  if (now - (seen.get(t) || 0) > 4000) { if (navigator.vibrate) navigator.vibrate(60); beep(false); }
+  seen.set(t, now);
+  showRed(t);
+}
+const sameT = (n, l) => same(n, norm(l.t));
+
+async function loop() {
+  const v = $('v'), W = window.ZXingWASM;
+  if (v.videoWidth && W && W.readBarcodes && lost.length) {
+    try {
+      const k = Math.min(1, 1600 / Math.max(v.videoWidth, v.videoHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
+      const x = c.getContext('2d'); x.drawImage(v, 0, 0, c.width, c.height);
+      const rs = await W.readBarcodes(x.getImageData(0, 0, c.width, c.height), { formats: FORMATS, tryHarder: true, tryRotate: true, maxNumberOfSymbols: 12 });
+      check(rs.filter(r => r.text && r.isValid !== false).map(r => r.text));
+    } catch (e) {}
+  }
+  setTimeout(loop, 250);
+}
+
+(async () => {
+  draw();
+  try {
+    $('v').srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false });
+  } catch (e) { $('live').textContent = 'No pude abrir la cámara: ' + e.message; }
+  if (lost.some(l => !l.found)) $('live').textContent = 'Buscando… apunta a un código de barras';
+  loop();
+})();
+}
+</script>
+</body>
+</html>
