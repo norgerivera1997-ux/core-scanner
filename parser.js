@@ -468,6 +468,15 @@
       if (g) nm.group = normGroup(g[1]);
     }
     const notes = [];
+    // DSR: en Core Hub los nombres están al revés ("Carlos Choice" → "Choice Carlos").
+    // Se pasa el primer nombre al final. Si salió de la lista de clientes conocidos,
+    // ya está escrito como en el sistema y no se toca.
+    if (nm.group === 'DSR' && !knownHit && !unsure && nm.search && nm.search.split(' ').length >= 2) {
+      const ws = nm.search.split(' ');
+      const flipped = ws.slice(1).concat(ws[0]).join(' ');
+      options.unshift(nm.search);
+      nm.search = flipped; nm.name = flipped;
+    }
     if (tr.review) notes.push(tr.review);
     if (!nm.search && !nm.ms) notes.push('No encontré el nombre del cliente');
     // Clientes de Orion Services → se busca "Orion Services" (grupo GEO)
