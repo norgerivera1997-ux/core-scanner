@@ -82,7 +82,7 @@ small{color:var(--mut)}
 <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js"></script>
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="parser.js?v=lista1"></script>
+<script src="parser.js?v=lista2"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -90,6 +90,9 @@ const st = (t, cls) => { $('st').textContent = t; $('st').className = 'status ' 
 let code = ''; try { code = localStorage.getItem('cls_code') || ''; } catch (e) {}
 let worker = null, last = null;
 let known = []; try { known = JSON.parse(localStorage.getItem('cls_known') || '[]'); } catch (e) {}
+// grupo de cada cliente según su agente en Core Hub (nombre en minúsculas → PBM/DSR/GEO/JALEX)
+let kGroups = {}; try { kGroups = JSON.parse(localStorage.getItem('cls_known_grp') || '{}'); } catch (e) {}
+const groupOfName = n => kGroups[((CLS.stripGroups || (x => x))(String(n || '').replace(/\s+/g, ' ').trim())).toLowerCase()] || '';
 function saveKnown() {
   known = [...new Set(known.map(n => (CLS.stripGroups || (x => x))(n.replace(/\s+/g, ' ').trim())).filter(n => n.split(' ').length >= 2))].slice(-40000);
   try { localStorage.setItem('cls_known', JSON.stringify(known)); } catch (e) {}
@@ -128,8 +131,16 @@ $('knownClose').onclick = () => $('knownCard').classList.add('hidden');
 $('knownSave').onclick = () => { const add = $('knownTxt').value.split(/\n/); known = known.length > 500 ? known.concat(add) : add; saveKnown(); $('knownCard').classList.add('hidden'); st('Lista guardada: ' + known.length + ' clientes.', 'good'); };
 $('knownFile').onchange = async e => {
   const f = e.target.files && e.target.files[0]; if (!f) return;
-  const lines = (await f.text()).split(/\r?\n/).map(l => l.split('\t').pop().trim()).filter(Boolean);
-  known = lines.concat(known); saveKnown();
+  // cada línea: "Nombre" o "Nombre<TAB>GRUPO"
+  const names = [];
+  for (const l of (await f.text()).split(/\r?\n/)) {
+    const [n, g] = l.split('\t').map(x => (x || '').trim());
+    if (!n) continue;
+    names.push(n);
+    if (/^(PBM|DSR|GEO|JALEX)$/.test(g)) kGroups[((CLS.stripGroups || (x => x))(n.replace(/\s+/g, ' '))).toLowerCase()] = g;
+  }
+  try { localStorage.setItem('cls_known_grp', JSON.stringify(kGroups)); } catch (x) {}
+  known = names.concat(known); saveKnown();
   $('knownTxt').value = ''; $('knownCard').classList.add('hidden'); e.target.value = '';
   st('Lista importada: ' + known.length + ' clientes.', 'good');
 };
@@ -318,6 +329,9 @@ function drawGroups() {
     $('grp').appendChild(b);
   }
 }
+// al cambiar el nombre, si es un cliente conocido se pone su grupo
+function syncGroup() { const g = groupOfName($('nm').value); if (g && g !== group) { group = g; drawGroups(); } }
+$('nm').addEventListener('change', syncGroup);
 function fill(r, keepName) {
   last = r;
   $('sup').value = r.supplierId || '';
@@ -328,7 +342,7 @@ function fill(r, keepName) {
   $('nmOpts').innerHTML = '';
   for (const o of (r.nameOptions || [])) {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'opt'; b.textContent = o;
-    b.onclick = () => { $('nm').value = o; };
+    b.onclick = () => { $('nm').value = o; syncGroup(); };
     $('nmOpts').appendChild(b);
   }
   $('nmWords').innerHTML = '';
@@ -375,21 +389,21 @@ $('shot').onclick = async () => {
   if (id !== scanId) return;
   // Si el nombre no salió claro, probar la foto de lado y al revés, y quedarse con la mejor
   {
-    let r0 = CLS.parseLabel(codes, text, { known }), best = { sc: textScore(r0, text), text, turn, img: upright };
+    let r0 = CLS.parseLabel(codes, text, { known, groups: kGroups }), best = { sc: textScore(r0, text), text, turn, img: upright };
     if (r0.nameScore < 2.5 && !r0.msGroup && r0.search !== 'CoreONE') {
       for (const extra of [90, 270, 180]) {
         st('Escribe el peso. Probando la etiqueta en otro ángulo…');
         const img = rotate(c, turn + extra);
         const t = await worker.recognize(prepForOCR(img), { rotateAuto: true }).then(r => r.data.text).catch(() => '');
         if (id !== scanId) return;
-        const rr = CLS.parseLabel(codes, t, { known }), sc = textScore(rr, t);
+        const rr = CLS.parseLabel(codes, t, { known, groups: kGroups }), sc = textScore(rr, t);
         if (sc > best.sc) best = { sc, text: t, turn: turn + extra, img };
         if (rr.nameScore >= 2.5 && sc >= 3.5) break;
       }
     }
     text = best.text; upright = best.img;
   }
-  let r = CLS.parseLabel(codes, text, { known });
+  let r = CLS.parseLabel(codes, text, { known, groups: kGroups });
   // Si el nombre no salió claro, segunda lectura: foto en blanco y negro, más grande,
   // y en modo "texto suelto" (mejor para etiquetas con letras regadas)
   if (r.nameScore < 2.5 && !r.msGroup && r.search !== 'CoreONE') {
@@ -402,8 +416,8 @@ $('shot').onclick = async () => {
     try { await worker.setParameters({ tessedit_pageseg_mode: '3' }); } catch (e) {}
     if (id !== scanId) return;
     if (text2) {
-      const r2 = CLS.parseLabel(codes, text2, { known });
-      const both = CLS.parseLabel(codes, text + '\n' + text2, { known });
+      const r2 = CLS.parseLabel(codes, text2, { known, groups: kGroups });
+      const both = CLS.parseLabel(codes, text + '\n' + text2, { known, groups: kGroups });
       const pick = [r, r2, both].sort((a, b) => b.nameScore - a.nameScore)[0];
       // juntar las opciones de nombre de las dos lecturas
       const opts = [];
@@ -433,7 +447,7 @@ $('send').onclick = async () => {
   const search = /^(CoreONE|Orion Services|Steffie Mando)$/i.test(typedName) ? typedName : ((CLS.stripGroups || (x => x))(typedName) || typedName);
   const isMS = !!(last && last.msGroup);
   // Grupo final: el que tocó el usuario, o el leído; MS / Steffie Mando = PBM; Orion Services = GEO
-  let g = String(group || (last ? last.group : '') || '').toUpperCase();
+  let g = String(group || groupOfName(typedName) || (last ? last.group : '') || '').toUpperCase();
   if (g === 'JLX') g = 'JALEX';
   if (!g && (isMS || /^steffie mando$/i.test(search))) g = 'PBM';
   if (!g && /^orion services$/i.test(search)) g = 'GEO';

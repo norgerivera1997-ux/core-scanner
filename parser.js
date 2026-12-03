@@ -534,7 +534,12 @@
         const i = options.indexOf(k.name); if (i >= 0) options.splice(i, 1);
         options.unshift(k.name);
       }
-      if (clear) { nm.search = top.name; nm.name = top.name; unsure = false; knownHit = true; }
+      if (clear) {
+        nm.search = top.name; nm.name = top.name; unsure = false; knownHit = true;
+        // el grupo del cliente en Core Hub (según su agente) manda sobre lo leído en la etiqueta
+        const kg = opts.groups && opts.groups[top.name.toLowerCase()];
+        if (kg) nm.group = kg;
+      }
     }
     if (!nm.group && nm.search) {
       // el grupo puede venir en otra línea aunque el nombre salga de la lista
