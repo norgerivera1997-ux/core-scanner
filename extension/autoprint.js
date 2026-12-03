@@ -13,7 +13,7 @@
     if (!pop || !isPrint(pop.innerText)) return false;
     const btn = pop.querySelector('.swal2-confirm') ||
       [...pop.querySelectorAll('button, a')].find(b => /^(yes|s[ií]|ok|print|imprimir)/i.test(b.textContent.trim()));
-    if (btn) { btn.click(); return true; }
+    if (btn) { try { window.postMessage({ __clsPalomita: true }, '*'); } catch (e) {} btn.click(); return true; }
     return false;
   };
   const obs = new MutationObserver(() => { if (tryClick()) obs.disconnect(); });

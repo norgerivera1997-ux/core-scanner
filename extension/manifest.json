@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Core Logistic Scanner",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Recibe los escaneos del iPhone y llena el formulario Received For de Core Hub.",
   "permissions": [
     "sidePanel",
@@ -36,6 +36,27 @@
       ],
       "run_at": "document_start",
       "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://corehub.biz/*"
+      ],
+      "js": [
+        "palomita-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://corehub.biz/*"
+      ],
+      "js": [
+        "palomita.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
     }
   ],
   "icons": {
