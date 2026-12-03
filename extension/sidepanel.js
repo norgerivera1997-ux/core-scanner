@@ -37,6 +37,7 @@ function isOrion(scan) {
 // La extensión la descarga sola de la sección Customers (con la sesión abierta en Core Hub)
 // y con ella corrige el nombre que leyó el iPhone y pone el grupo según el agente del cliente.
 // Así ningún teléfono necesita configurarse: todo vive en la PC.
+let learned = {}; // grupos que se aprendieron escaneando (cliente → PBM/DSR/GEO/JALEX)
 let clientRows = [], clientsAt = 0, knownNames = [], knownGroups = {}, knownFis = new Set(), syncing = false;
 function agentGroup(a) {
   const u = up(a).replace(/[^A-Z]/g, '');
@@ -71,7 +72,7 @@ function buildKnown() {
   for (const [k, g] of seen) if (g && g !== '?') knownGroups[k] = g;
 }
 function renderClients(msg) {
-  $('cln').textContent = clientRows.length ? `(${clientRows.length.toLocaleString()})` : '';
+  $('cln').textContent = clientRows.length ? `(${clientRows.length.toLocaleString()}${Object.keys(learned).length ? ' · ' + Object.keys(learned).length + ' grupos aprendidos' : ''})` : '';
   const ago = clientsAt ? Math.round((Date.now() - clientsAt) / 60000) : 0;
   $('clst').innerHTML = msg || (clientRows.length
     ? `Actualizada ${ago < 60 ? 'hace ' + ago + ' min' : ago < 1440 ? 'hace ' + Math.round(ago / 60) + ' h' : 'hace ' + Math.round(ago / 1440) + ' días'}.`
@@ -164,7 +165,8 @@ function newCode() {
 }
 
 async function init() {
-  const s = await chrome.storage.local.get(['code', 'queue', 'printerOk', 'printerName', 'orion', 'clientRows', 'clientsAt']);
+  const s = await chrome.storage.local.get(['code', 'queue', 'printerOk', 'printerName', 'orion', 'clientRows', 'clientsAt', 'learned']);
+  learned = s.learned || {};
   clientRows = s.clientRows || []; clientsAt = s.clientsAt || 0; buildKnown(); renderClients();
   printerOk = !!s.printerOk; printerName = s.printerName || '';
   orion = s.orion || [];
@@ -323,6 +325,20 @@ function showPicker(tab, scan, list, msg) {
   waiting = true; // espera tu elección, sin volver a buscar
 }
 
+function askGroup(tab, scan, cust, ckey) {
+  $('cur').innerHTML = `<span class="warn">No sé de qué grupo es <b>${esc(cust.name)}</b>.</span> Elígelo y lo aprendo para la próxima:`;
+  $('pick').innerHTML = ['PBM', 'DSR', 'GEO', 'JALEX'].map(g => `<button data-g="${g}">${g}</button>`).join(' ')
+    + ` <button class="sec" data-g="">Lo pongo yo en Core Hub</button>`;
+  $('pick').onclick = async e => {
+    const g = e.target.dataset.g; if (g === undefined || busy) return;
+    if (g) { if (ckey) { learned[ckey] = g; await chrome.storage.local.set({ learned }); renderClients(); } scan.listGroup = g; }
+    else scan.skipAsk = true;
+    waiting = false; busy = true;
+    fill(tab, scan, cust).catch(x => { $('cur').innerHTML = `<span class="err">Error: ${esc(x.message)}</span>`; }).finally(() => { busy = false; });
+  };
+  waiting = true;
+}
+
 // chosen: undefined = buscar; null = llenar sin cliente; objeto = cliente elegido
 async function fill(tab, scan, chosen) {
   $('pick').innerHTML = '';
@@ -352,11 +368,21 @@ async function fill(tab, scan, chosen) {
     }
   }
   if (cust && cust.name && cust.name.toUpperCase().includes('STEFFIE')) forced = forced || 'PBM';
-  const listG = scan.listGroup ? (scan.listGroup === 'PBM' ? 'PBM' : 'PE') : '';
+  // Grupo del cliente: el de la lista (según su agente) o el que se aprendió escaneando
+  const ckey = cust && cust.name ? cleanClient(cust.name).toLowerCase() : '';
+  const known = (ckey && (knownGroups[ckey] || learned[ckey])) || scan.listGroup || '';
+  // Aprender: cliente sin grupo en la lista + el teléfono mandó el grupo → se guarda para la próxima
+  const sentG = String(scan.group || '').toUpperCase().replace('JLX', 'JALEX');
+  if (ckey && !knownGroups[ckey] && /^(PBM|DSR|GEO|JALEX)$/.test(sentG) && learned[ckey] !== sentG && !forced) {
+    learned[ckey] = sentG; chrome.storage.local.set({ learned }); renderClients();
+  }
+  const listG = known ? (known === 'PBM' ? 'PBM' : 'PE') : '';
   const group = forced || listG || groupOf(cust && cust.name) || groupOf(scanText(scan));
   // FIS (Fernandes Industrial Services, de PBM): la descripción la escribe el que escanea; sin ella no se publica
   const fisPkg = !!(scan.fis || scan.listFis || (cust && /(^|\s)(F[I1]S|FT)(\s|$)/i.test(cust.name || '')));
   const desc = fisPkg ? String((scan.fis && scan.description) || '').trim() : (DESC[group] || '');
+  // No sé el grupo de este cliente: preguntar aquí y aprenderlo para la próxima
+  if (cust && !fisPkg && !desc && !scan.skipAsk) return askGroup(tab, scan, cust, ckey);
 
   const [{ result: outcome }] = await chrome.scripting.executeScript({
     target: { tabId: tab.id }, world: 'MAIN',
