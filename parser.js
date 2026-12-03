@@ -474,6 +474,7 @@
     if (nm.group === 'DSR' && !knownHit && !unsure && nm.search && nm.search.split(' ').length >= 2) {
       const ws = nm.search.split(' ');
       const flipped = ws.slice(1).concat(ws[0]).join(' ');
+      const oi = options.indexOf(nm.search); if (oi >= 0) options.splice(oi, 1);
       options.unshift(nm.search);
       nm.search = flipped; nm.name = flipped;
     }
