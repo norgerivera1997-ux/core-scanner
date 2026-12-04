@@ -30,6 +30,8 @@
     let t;
     if ((t = find(/TBA\d{9,14}/))) return { supplier: 'Amazon.com', tracking: t };
     if ((t = find(/GFUS\d{10,20}/))) return { supplier: 'Gofo Express', tracking: t };
+    // SpeedX: siempre empieza con SPX (ej. SPX + 15 dígitos, o SPX + 3 letras + 12 dígitos)
+    if ((t = find(/SPX[A-Z0-9]{8,25}/))) return { supplier: 'SpeedX', tracking: t };
     if ((t = find(/1Z[A-Z0-9]{16}/))) return { supplier: 'Ups', tracking: t };
     if ((t = find(/1LS[A-Z0-9]{10,20}/))) return { supplier: 'Lasership', tracking: t };
     if ((t = find(/^UUS[A-Z0-9]{10,20}$/))) return { supplier: 'UniUni', tracking: t };
@@ -107,6 +109,14 @@
     if ((m = S.match(new RegExp('[G6]FU[S5](' + D + '{10,22})')))) {
       const n = digits(m[1]).replace(/\D.*$/, '');
       if (n.length >= 10) return { supplier: 'Gofo Express', tracking: 'GFUS' + n, review: 'Tracking leído del texto, revísalo' };
+    }
+    // SpeedX impreso: SPX… (el OCR puede leer la S como 5)
+    if ((m = S.match(/[S5]P[XK] ?([A-Z0-9](?: ?[A-Z0-9]){9,24})/))) {
+      let rest = m[1].replace(/\s/g, '');
+      // lo que va después de las letras iniciales son números: corregir O→0, I→1…
+      const lead = (rest.match(/^[A-Z]{0,4}/) || [''])[0];
+      rest = lead + digits(rest.slice(lead.length)).replace(/\D.*$/, '');
+      if (rest.length >= 12) return { supplier: 'SpeedX', tracking: 'SPX' + rest, review: 'Tracking leído del texto, revísalo' };
     }
     if ((m = S.match(/\b1Z ?([A-Z0-9 ]{16,22})/))) {
       const n = m[1].replace(/\s/g, '').slice(0, 16);
@@ -503,10 +513,47 @@
     X.memo.set(w, r);
     return r;
   }
+  function getIndex(known) {
+    if (!kIndex || kIndex.src !== known || kIndex.len !== known.length) kIndex = buildIndex(known);
+    return kIndex;
+  }
+  // ---------- Nombres pegados ----------
+  // "CINDYAKHELLAWAN" → "CINDYA KHELLAWAN", "PBMAIRJUANPEREZ" → "PBM AIR JUAN PEREZ".
+  // Se parte la palabra en nombres y apellidos que existen en la lista de clientes de Core Hub
+  // (y los códigos de grupo / OCEAN / AIR que vienen pegados). Gana la forma con menos pedazos.
+  const GLUE_NOISE = /^(PBM|DSR|GEO|JALEX|JLX|MS|FIS|CCC|OCEAN|AIR|CORE|COREO|COREONE|SHIPTO)$/;
+  function segmentWord(w, X) {
+    const n = w.length;
+    if (n < 6 || X.byTok.has(w)) return null;
+    const best = new Array(n + 1).fill(null);
+    best[0] = { cost: 0, real: 0, parts: [] };
+    for (let i = 0; i < n; i++) {
+      if (!best[i]) continue;
+      for (let j = i + 2; j <= Math.min(n, i + 16); j++) {
+        const piece = w.slice(i, j);
+        const noise = GLUE_NOISE.test(piece), tok = piece.length >= 3 && X.byTok.has(piece);
+        if (!noise && !tok) continue;
+        const c = { cost: best[i].cost + 1, real: best[i].real + (tok && !noise ? 1 : 0), parts: best[i].parts.concat(piece) };
+        if (!best[j] || c.cost < best[j].cost || (c.cost === best[j].cost && c.real > best[j].real)) best[j] = c;
+      }
+    }
+    const r = best[n];
+    return r && r.real >= 1 && r.parts.length >= 2 ? r.parts : null;
+  }
+  function splitGlued(text, known) {
+    if (!known || !known.length || !text) return text;
+    const X = getIndex(known);
+    return text.split(/\n/).map(line => line.replace(/[A-Za-zÀ-ÿ0-9|!]{6,}/g, word => {
+      const w = ocrLetters(plain(word));
+      if (/\s/.test(w)) return word;          // trae números de verdad: no es un nombre
+      const parts = segmentWord(w, X);
+      return parts ? parts.join(' ') : word;
+    })).join('\n');
+  }
+
   function matchKnown(text, known) {
     if (!known || !known.length || !text) return [];
-    if (!kIndex || kIndex.src !== known || kIndex.len !== known.length) kIndex = buildIndex(known);
-    const X = kIndex;
+    const X = getIndex(known);
     const raw = text.split(/\n/).map(l => ocrLetters(plain(fixNameChars(l)))).filter(l => l.trim());
     // también dos líneas juntas, por si el nombre quedó partido
     const lines = raw.concat(raw.slice(0, -1).map((l, i) => l + ' ' + raw[i + 1]));
@@ -514,6 +561,16 @@
     const hits = new Map();
     const words = new Set(raw.join(' ').split(/\s+/).filter(w => w.length >= 2));
     for (const w of words) for (const t of similarToks(w, X)) for (const i of X.byTok.get(t)) hits.set(i, (hits.get(i) || 0) + 1);
+    // palabras largas (nombres pegados): cuenta cada nombre/apellido de la lista que esté dentro
+    for (const w of words) {
+      if (w.length < 8) continue;
+      const inside = new Set();
+      for (let a = 0; a < w.length; a++) for (let b = a + 4; b <= Math.min(w.length, a + 16); b++) {
+        const piece = w.slice(a, b);
+        if (X.byTok.has(piece)) inside.add(piece);
+      }
+      for (const t of inside) for (const i of X.byTok.get(t)) hits.set(i, (hits.get(i) || 0) + 1);
+    }
     // los que tienen 2+ palabras primero; si hay pocos, también los de 1 (por nombres pegados)
     let cand = [...hits].filter(([, n]) => n >= 2).map(([i]) => i);
     if (cand.length < 400) cand = cand.concat([...hits].filter(([, n]) => n === 1).map(([i]) => i).slice(0, 400 - cand.length));
@@ -535,14 +592,19 @@
           if (bk >= 0) { used.add(bk); hit++; dist += bd; }
         }
         // nombre pegado: "JUANPEREZ", "PBMAIRJUANPEREZ"
+        // en los dos órdenes: en Core Hub muchos nombres están al revés que en la etiqueta
         if (hit < 2) {
-          const glued = line.replace(/\s+/g, ''), target = toks.join('');
-          if (target.length >= 8 && glued.length >= target.length) {
+          const glued = line.replace(/\s+/g, '');
+          for (const target of [toks.join(''), toks.slice().reverse().join('')]) {
+            if (target.length < 8 || glued.length < target.length) continue;
+            // filtro rápido: algún pedazo del nombre tiene que estar tal cual
+            if (!glued.includes(target.slice(0, 3)) && !glued.includes(target.slice(-3)) && !glued.includes(target.slice(3, 6))) continue;
             const tol = target.length >= 12 ? 2 : 1;
             for (let k = 0; k + target.length <= glued.length; k++) {
               const d = lev(glued.substr(k, target.length), target);
               if (d <= tol) { hit = toks.length; dist = d + 1; break; }
             }
+            if (hit >= 2) break;
           }
         }
         if (hit >= 2 && (!best || hit > best.hit || (hit === best.hit && dist < best.dist))) best = { hit, dist };
@@ -560,7 +622,9 @@
     text = text || '';
     opts = opts || {};
     const tr = findTracking(codes, text);
-    const nm = findName(text);
+    // con la lista de clientes, los nombres pegados se separan antes de buscar el nombre
+    const nameText = opts.known && opts.known.length ? splitGlued(text, opts.known) : text;
+    const nm = findName(nameText);
     // Todas las opciones de nombre que parecen "Nombre Apellido", limpias
     const options = [];
     for (const o of nm.options || []) {
@@ -575,7 +639,7 @@
       else { nm.search = bestWord(nm.search) || nm.search; unsure = true; }
     }
     // Cliente conocido: gana si coincide claramente
-    const kn = nm.search === 'CoreONE' ? [] : matchKnown(text, opts.known);
+    const kn = nm.search === 'CoreONE' ? [] : matchKnown(nameText, opts.known);
     if (kn.length) {
       const top = kn[0], second = kn[1];
       const clear = top.all && (!second || !second.all || second.dist > top.dist);
