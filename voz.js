@@ -167,5 +167,56 @@
     } catch (e) { go(); }
   }
 
-  root.CLSVoice = { numbersIn, dimsIn, weightIn, cleanDesc, weightFromLabel, SUBMIT, CLEAR, supported, listen, stop, clearSaid, listening, say };
+  // ===== ¿Qué micrófono está usando el teléfono? =====
+  // El reconocimiento de voz usa el micrófono que el teléfono tenga activo: si hay audífonos
+  // (AirPods, Bluetooth o de cable) conectados, el teléfono usa el de ellos; si no, el del teléfono.
+  // detectMic() lo averigua y devuelve { kind: 'headset' | 'phone' | 'unknown', label }.
+  const HEADSET = /airpods|beats|bluetooth|\bbt\b|headset|headphone|earphone|earbud|\bbuds\b|auricular|aud[ií]fono|hands.?free|\bhfp\b|wired|\busb\b|jabra|bose|sony|jbl|soundcore|skullcandy|plantronics|poly\b/i;
+  const PHONE = /iphone|ipad|built.?in|internal|speakerphone|tel[eé]fono|bottom|front|back|micr[oó]fono del|phone microphone/i;
+  function kindOf(label) {
+    const l = String(label || '');
+    if (!l) return 'unknown';
+    if (HEADSET.test(l)) return 'headset';
+    if (PHONE.test(l)) return 'phone';
+    return 'unknown';
+  }
+  let micInfo = { kind: 'unknown', label: '' };
+  async function detectMic() {
+    const md = root.navigator && navigator.mediaDevices;
+    if (!md || !md.enumerateDevices) return micInfo = { kind: 'unknown', label: '' };
+    let label = '', inputs = [];
+    try { inputs = (await md.enumerateDevices()).filter(d => d.kind === 'audioinput'); } catch (e) {}
+    // Lo más seguro: abrir el micrófono un instante y ver cuál entrega el teléfono (el que está activo)
+    if (md.getUserMedia && !rec) {
+      try {
+        const s = await md.getUserMedia({ audio: true });
+        const t = s.getAudioTracks()[0];
+        label = t ? t.label : '';
+        s.getTracks().forEach(x => x.stop());
+        inputs = (await md.enumerateDevices()).filter(d => d.kind === 'audioinput');
+      } catch (e) {}
+    }
+    // Android a veces dice solo "Default": se mira la lista de micrófonos conectados
+    if (!label || /^default$/i.test(label.trim())) {
+      const def = inputs.find(d => d.deviceId === 'default');
+      if (def && def.label && !/^default$/i.test(def.label.trim())) label = def.label;
+    }
+    let kind = kindOf(label);
+    if (kind === 'unknown') {
+      const hs = inputs.find(d => HEADSET.test(d.label || ''));
+      if (hs) { kind = 'headset'; label = hs.label; }
+      else if (inputs.some(d => d.label)) kind = 'phone';
+    }
+    return micInfo = { kind, label: (label || '').replace(/^default\s*-\s*/i, '') };
+  }
+  function mic() { return micInfo; }
+  // Llama cb(info) cada vez que se conectan o desconectan audífonos
+  function onMicChange(cb) {
+    const md = root.navigator && navigator.mediaDevices;
+    if (!md || !md.addEventListener) return;
+    let t = null;
+    md.addEventListener('devicechange', () => { clearTimeout(t); t = setTimeout(async () => cb(await detectMic()), 600); });
+  }
+
+  root.CLSVoice = { numbersIn, dimsIn, weightIn, cleanDesc, weightFromLabel, SUBMIT, CLEAR, supported, listen, stop, clearSaid, listening, say, detectMic, mic, onMicChange };
 })(typeof window !== 'undefined' ? window : globalThis);

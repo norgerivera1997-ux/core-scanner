@@ -73,6 +73,11 @@ body.padOpen{padding-bottom:440px}
 .voiceUi button{min-height:42px;padding:8px;margin:0;font-size:14px;background:rgba(255,255,255,.14)}
 .dims{display:flex;gap:6px}.dims input{text-align:center}
 .voiceUi.hidden{display:none}
+.micBadge{margin-top:10px;padding:6px 12px;border-radius:999px;font-size:14px;font-weight:700;background:rgba(255,255,255,.14);color:#fff}
+.micBadge.headset{background:rgba(46,204,113,.25);color:#7dffb0}
+.micBadge.phone{background:rgba(255,193,7,.25);color:#ffd23f}
+.micBadge:empty{display:none}
+#autobar .micBadge{display:inline-block;margin:6px 0 0}
 </style>
 </head>
 <body>
@@ -86,7 +91,7 @@ body.padOpen{padding-bottom:440px}
 </div>
 
 <div id="app" class="hidden">
-  <div class="cam"><video id="v" playsinline muted autoplay></video><div class="frame"></div><button type="button" class="torch" id="torch" title="Linterna">🔦</button><div class="live" id="live">Buscando código de barras…</div><div id="scaleUi" class="hidden"><div class="scaleBanner" id="scaleBanner">⚖️ PESO<small>Apunta la cámara al número de la báscula</small></div><div class="scaleBox" id="scaleBox"></div><button type="button" class="scaleManual" id="scaleManual">⌨️ Escribir a mano</button><canvas class="scaleTest" id="scaleTest"></canvas></div><div id="voiceUi" class="voiceUi hidden"><div class="voiceBig" id="voiceBig">🎤</div><div class="voiceSub" id="voiceSub"></div><div class="voiceMic" id="voiceMic">🎙️</div><div class="voiceTxt" id="voiceTxt"></div><div class="row"><button type="button" id="voiceTap">🎤 Volver a escuchar</button><button type="button" id="voiceType">⌨️ Escribir a mano</button></div></div></div>
+  <div class="cam"><video id="v" playsinline muted autoplay></video><div class="frame"></div><button type="button" class="torch" id="torch" title="Linterna">🔦</button><div class="live" id="live">Buscando código de barras…</div><div id="scaleUi" class="hidden"><div class="scaleBanner" id="scaleBanner">⚖️ PESO<small>Apunta la cámara al número de la báscula</small></div><div class="scaleBox" id="scaleBox"></div><button type="button" class="scaleManual" id="scaleManual">⌨️ Escribir a mano</button><canvas class="scaleTest" id="scaleTest"></canvas></div><div id="voiceUi" class="voiceUi hidden"><div class="voiceBig" id="voiceBig">🎤</div><div class="voiceSub" id="voiceSub"></div><div class="micBadge" id="micBadge"></div><div class="voiceMic" id="voiceMic">🎙️</div><div class="voiceTxt" id="voiceTxt"></div><div class="row"><button type="button" id="voiceTap">🎤 Volver a escuchar</button><button type="button" id="voiceType">⌨️ Escribir a mano</button></div></div></div>
   <button class="main" id="shot">Escanear etiqueta</button>
   <div class="autobar" id="autobar"></div>
   <div class="status" id="st"></div>
@@ -158,7 +163,7 @@ body.padOpen{padding-bottom:440px}
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script src="parser.js?v=poco1"></script>
 <script src="bascula.js?v=b2"></script>
-<script src="voz.js?v=v2"></script>
+<script src="voz.js?v=v3"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -344,6 +349,7 @@ function drawAuto() {
   bar.insertAdjacentHTML('beforeend', mode === 'ocean'
     ? '<span>Ocean: etiqueta → di las 3 dimensiones → peso (del label o báscula) → di la descripción en inglés y "SUBMIT".</span>'
     : voiceOn ? '<span>Voz: etiqueta → peso con la cámara → di la descripción en inglés y termina con "SUBMIT".</span>' : '');
+  if (flowVoice()) { const mb = document.createElement('div'); mb.className = 'micBadge'; mb.id = 'micBadgeBar'; bar.appendChild(mb); drawMic(); }
   bar.appendChild(document.createElement('br'));
   drawModeFields();
   const t = document.createElement('button'); t.type = 'button';
@@ -1088,6 +1094,7 @@ function voiceShow(big, sub, ok) {
   $('voiceSub').textContent = sub || '';
   $('voiceMic').textContent = ok ? '' : '🎙️';
   $('voiceTxt').textContent = '';
+  drawMic();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 function voiceHide() { $('voiceUi').classList.add('hidden'); }
@@ -1189,7 +1196,29 @@ $('voiceType').onclick = e => {
   else { $('vdesc').focus(); st('Escribe la descripción y toca Enviar.', 'warn'); }
 };
 // pedir permiso del micrófono al prender la voz (el iPhone lo pide una vez)
-function warmMic() { const id = CLSVoice.listen(() => {}, () => {}); if (id) setTimeout(() => CLSVoice.stop(id), 1200); }
+function warmMic() { const id = CLSVoice.listen(() => {}, () => {}); if (id) setTimeout(() => { CLSVoice.stop(id); checkMic(); }, 1200); else checkMic(); }
+// ===== Qué micrófono se usa: audífono (mejor, menos ruido) o el del teléfono =====
+function micText(m) {
+  if (m.kind === 'headset') return '🎧 Micrófono: ' + (m.label || 'audífono') + ' ✓';
+  if (m.kind === 'phone') return '📱 Micrófono del teléfono — capta más ruido. Conecta audífonos para mejor resultado.';
+  return '';
+}
+function drawMic() {
+  const m = CLSVoice.mic(), txt = micText(m);
+  for (const id of ['micBadge', 'micBadgeBar']) { const el = $(id); if (el) { el.textContent = txt; el.className = 'micBadge' + (m.kind !== 'unknown' ? ' ' + m.kind : ''); } }
+}
+let micLast = '';
+async function checkMic(announce) {
+  if (CLSVoice.listening()) return; // no se revisa mientras el micrófono está escuchando
+  const m = await CLSVoice.detectMic();
+  drawMic();
+  if (announce && m.kind !== micLast && m.kind !== 'unknown') {
+    st(m.kind === 'headset' ? '🎧 Audífono conectado: la voz usará su micrófono.' : '📱 Se desconectó el audífono: ahora se usa el micrófono del teléfono (más ruido).', m.kind === 'headset' ? 'good' : 'warn');
+  }
+  if (m.kind !== 'unknown') micLast = m.kind;
+}
+// al conectar o quitar audífonos se vuelve a revisar solo
+CLSVoice.onMicChange(m => { if (!flowVoice()) return; drawMic(); if (m.kind !== micLast && m.kind !== 'unknown') { st(m.kind === 'headset' ? '🎧 Audífono conectado: la voz usará su micrófono.' : '📱 Se desconectó el audífono: ahora se usa el micrófono del teléfono (más ruido).', m.kind === 'headset' ? 'good' : 'warn'); micLast = m.kind; } });
 // en iPhone la voz que habla solo funciona después de un toque: se "despierta" con el primero
 document.addEventListener('touchend', function wake() {
   try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) {}
