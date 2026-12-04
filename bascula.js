@@ -16,6 +16,9 @@
     '1111111': '8', '1111011': '9', '1110011': '9'
   };
 
+  // segmentos prendidos de cada número (orden a b c d e f g)
+  const SEGON = { '0': '1111110', '1': '0110000', '2': '1101101', '3': '1111001', '4': '0110011', '5': '1011011', '6': '1011111', '7': '1110000', '8': '1111111', '9': '1111011' };
+
   function otsu(g) {
     const hist = new Uint32Array(256);
     for (let i = 0; i < g.length; i++) hist[g[i]]++;
@@ -102,10 +105,11 @@
   // Lee una máscara (1 = parte del número). Devuelve el texto o null.
   function readMask(m, w, h) {
     const minA = Math.max(5, w * h * 0.00015);
+    const edgeComps = [];
     const comps = components(m, w, h).filter(c => {
       const cw = c.x1 - c.x0 + 1, ch = c.y1 - c.y0 + 1;
       if (c.px.length < minA) return false;
-      if (c.x0 <= 0 || c.y0 <= 0 || c.x1 >= w - 1 || c.y1 >= h - 1) return false; // borde de la pantalla, sombras
+      if (c.x0 <= 0 || c.y0 <= 0 || c.x1 >= w - 1 || c.y1 >= h - 1) { edgeComps.push(c); return false; } // borde de la pantalla, sombras
       if (cw > w * 0.6 || ch > h * 0.85) return false;
       if (c.px.length > cw * ch * 0.92 && cw > w * 0.15 && ch > h * 0.3) return false; // bloque macizo (reflejo)
       return true;
@@ -171,22 +175,34 @@
     // solo lo que está dentro de la franja de los números
     const inBand = rest.filter(c => c.px.length >= (H * 0.08) * (H * 0.08) && c.y1 >= top - H * 0.05 && c.y0 <= bot + H * 0.05);
     runs = runsOf(inBand, Math.max(1, Math.round(H * 0.02)), Math.max(2, Math.round(H * 0.04)));
+    // ...pero las uniones entre segmentos de un mismo número también tienen pocas columnas con pixeles
+    // (por ejemplo el 8): si dos pedazos están pegaditos y juntos miden lo de un solo número, se unen.
+    for (let i = 0; i + 1 < runs.length; i++) {
+      const a = runs[i], b = runs[i + 1];
+      if (b.x0 - a.x1 - 1 <= Math.max(2, H * 0.06) && b.x1 - a.x0 + 1 <= H * 0.68 && Math.min(a.x1 - a.x0, b.x1 - b.x0) + 1 < H * 0.25) {
+        runs.splice(i, 2, { x0: a.x0, x1: b.x1, y0: Math.min(a.y0, b.y0), y1: Math.max(a.y1, b.y1) }); i--;
+      }
+    }
 
     // Números pegados (el brillo de las pantallas LED los une): si un grupo es mucho más ancho que un
     // número, se corta en las columnas con menos pixeles cerca de donde debería ir cada corte.
     {
       const cnt = new Int32Array(W2);
       for (const c of inBand) for (const p of c.px) cnt[sx(p)[0]]++;
-      const unit = H * 0.5, out = [];
+      // ancho de un número normal, sacado de los grupos que no están pegados
+      const ws = runs.map(r => r.x1 - r.x0 + 1).filter(v => v >= H * 0.3 && v <= H * 0.75).sort((a, b) => a - b);
+      const unit = ws.length ? ws[ws.length >> 1] : H * 0.5, out = [];
       for (const r of runs) {
-        const rw = r.x1 - r.x0 + 1, k = Math.round(rw / unit);
+        const rw = r.x1 - r.x0 + 1, gp = unit * 0.25, k = Math.round((rw + gp) / (unit + gp));
         if (r.y1 - r.y0 + 1 < H * 0.55 || k < 2 || rw < unit * 1.45) { out.push(r); continue; }
         let x0 = r.x0;
         for (let i = 1; i < k; i++) {
           const want = r.x0 + (rw * i) / k, lo = Math.round(want - rw / k * 0.3), hi = Math.round(want + rw / k * 0.3);
           let bx = lo; for (let x = lo; x <= hi; x++) if (cnt[x] < cnt[bx]) bx = x;
+          if (bx - x0 < unit * 0.7) return null; // corte raro: mejor no leer
           out.push({ x0, x1: bx - 1, y0: r.y0, y1: r.y1 }); x0 = bx + 1;
         }
+        if (r.x1 - x0 < unit * 0.7) return null;
         out.push({ x0, x1: r.x1, y0: r.y0, y1: r.y1 });
       }
       runs = out;
@@ -203,27 +219,31 @@
     // columna x: fila más alta con algo pintado (o -1 si está vacía)
     const colTop = x => { for (let y = top; y <= bot; y++) if (sm[y * W2 + x]) return y; return -1; };
     const lowOnly = x => { const t = colTop(x); return t >= 0 && t >= top + H * 0.72; };
-    const chars = [];
+    const chars = [], skipped = [];
     // ancho normal de un número (los "1" son mucho más flacos). Hay pantallas de números altos y flacos
     // (ej. Vision Tech), así que se compara con el número más ancho y no solo con el alto.
     let digW = 0;
     for (const r of runs) if (r.y1 - r.y0 + 1 >= H * 0.55) digW = Math.max(digW, r.x1 - r.x0 + 1);
     digW = Math.max(digW, H * 0.3);
-    // Rayitas flacas sueltas en las orillas (la "l" de "lb", el borde de la pantalla): el último número
-    // nunca es un 1 (la báscula termina en 0 o 5), y un 1 al principio va pegadito al siguiente número.
+    const wsAll = runs.filter(r => r.y1 - r.y0 + 1 >= H * 0.55).map(r => r.x1 - r.x0 + 1).filter(v => v >= digW * 0.55).sort((a, b) => a - b);
+    const medW = wsAll.length ? wsAll[wsAll.length >> 1] : digW;
+    // Rayitas flacas sueltas en las orillas (el borde de la pantalla): muy separadas del número o
+    // más altas que los números. Un 1 de verdad va a la distancia normal y del mismo alto.
     {
       const big = runs.filter(r => r.y1 - r.y0 + 1 >= H * 0.55);
-      while (big.length > 1 && big[big.length - 1].x1 - big[big.length - 1].x0 + 1 < digW * 0.55) runs.splice(runs.indexOf(big.pop()), 1);
-      while (big.length > 1 && big[0].x1 - big[0].x0 + 1 < digW * 0.55 && big[1].x0 - big[0].x1 > digW * 0.9) runs.splice(runs.indexOf(big.shift()), 1);
+      const odd = (r, nb) => r.x1 - r.x0 + 1 < digW * 0.55 && (r.y1 - r.y0 + 1 > H * 1.1 || Math.abs((nb.x0 + nb.x1) / 2 - (r.x0 + r.x1) / 2) > digW * 2.2);
+      while (big.length > 1 && odd(big[big.length - 1], big[big.length - 2])) runs.splice(runs.indexOf(big.pop()), 1);
+      while (big.length > 1 && odd(big[0], big[1])) runs.splice(runs.indexOf(big.shift()), 1);
     }
     for (const r of runs) {
       const e = r.y1 - r.y0 + 1;
-      if (e < H * 0.55) continue; // letras chicas (lb, kg, oz) u otra cosa
+      if (e < H * 0.55) { skipped.push(r); continue; } // letras chicas (lb, kg, oz) u otra cosa
       // punto decimal pegado al número (a la derecha o a la izquierda): se separa
+      const wide = r.x1 - r.x0 + 1 > medW * 1.12; // solo si el grupo es más ancho que un número normal
       let n = 0; while (r.x1 - n > r.x0 && lowOnly(r.x1 - n)) n++;
-      if (n >= H * 0.04 && n <= H * 0.3) { dots.push(r.x1 - n / 2); r.x1 -= n; while (r.x1 > r.x0 && colTop(r.x1) < 0) r.x1--; }
+      if (wide && n >= H * 0.04 && n <= H * 0.3) { dots.push(r.x1 - n / 2); r.x1 -= n; while (r.x1 > r.x0 && colTop(r.x1) < 0) r.x1--; }
       n = 0; while (r.x0 + n < r.x1 && lowOnly(r.x0 + n)) n++;
-      if (n >= H * 0.04 && n <= H * 0.3) { dots.push(r.x0 + n / 2); r.x0 += n; while (r.x0 < r.x1 && colTop(r.x0) < 0) r.x0++; }
+      if (wide && n >= H * 0.04 && n <= H * 0.3) { dots.push(r.x0 + n / 2); r.x0 += n; while (r.x0 < r.x1 && colTop(r.x0) < 0) r.x0++; }
       const rw = r.x1 - r.x0 + 1;
       if (rw < digW * 0.55) {
         // ¿"1" o "7"? A veces la rayita de arriba del 7 queda pegada al borde de la pantalla y se pierde
@@ -243,15 +263,30 @@
           if (inkL !== null && bgL !== null && inkL - bgL > 15) {
             let hit = 0, tot = 0;
             for (let x = Math.round(cx0 + (cx1 - cx0) * 0.35); x <= cx1; x++) {
-              let best = -1e9;
-              for (let y = Math.max(0, Math.round(top - H * 0.12)); y <= Math.round(top + H * 0.16); y++) { const v = gv(x, y); if (v !== null && v > best) best = v; }
-              tot++; if (best > bgL + (inkL - bgL) * 0.6) hit++;
+              let best = -1e9, yb = 0;
+              for (let y = Math.max(0, Math.round(top - H * 0.15)); y <= Math.round(top + H * 0.16); y++) { const v = gv(x, y); if (v !== null && v > best) { best = v; yb = y; } }
+              // la raya del 7 es delgadita: arriba y abajo de ella tiene que haber fondo (si no, es el marco)
+              const lowV = bgL + (inkL - bgL) * 0.4, under = gv(x, Math.round(top + H * 0.35)), over = gv(x, Math.round(yb - H * (m.dark ? 0.15 : 0.28)));
+              tot++; if (best > bgL + (inkL - bgL) * 0.6 && under !== null && under < lowV && (over === null || over < lowV)) hit++;
             }
             const lowHalf = hitRows(Math.round(cx0), cx1, Math.round(top + H * 0.6), Math.round(top + H * 0.95));
             is7 = tot >= 3 && hit / tot >= 0.75 && lowHalf < 0.2;
             // ni claramente 1 ni claramente 7: mejor no adivinar
             if (!is7 && tot >= 3 && hit / tot > 0.2) { if (globalThis.DBG) console.log('1o7?', hit, tot); return null; }
           }
+        }
+        // si parece 7, la raya de arriba también tiene que verse fuerte en la foto normal (un segmento
+        // apagado que se ve un poquito, o el marco, no cuenta)
+        if (is7 && m.lum) {
+          const L = m.lum, sg = m.dark ? -1 : 1, val = (xs, y) => { const xo = Math.round(xs - off - bestS * (y - cy)); return xo >= 0 && xo < w && y >= 0 && y < h ? sg * L[y * w + xo] : null; };
+          const pk = arr => { arr = arr.filter(v => v !== null).sort((p, q) => p - q); return arr.length ? arr[Math.floor(arr.length * 0.85)] : null; };
+          const stemV = [], barV = [], bgV = [];
+          for (let y = Math.round(top + H * 0.3); y <= Math.round(top + H * 0.7); y++) for (let x = r.x0; x <= r.x1; x++) stemV.push(val(x, y));
+          for (let x = Math.round(cx0 + (cx1 - cx0) * 0.4); x <= cx1; x++) { let b = null; for (let y = Math.round(top - H * 0.15); y <= Math.round(top + H * 0.16); y++) { const v = val(x, y); if (v !== null && (b === null || v > b)) b = v; } barV.push(b); }
+          for (let y = Math.round(top + H * 0.3); y <= Math.round(top + H * 0.7); y++) for (let x = Math.round(cx0 + (cx1 - cx0) * 0.2); x <= Math.round(cx0 + (cx1 - cx0) * 0.6); x++) bgV.push(val(x, y));
+          const sv = pk(stemV), bgv = pk(bgV.map(v => v === null ? null : -v)), bv = barV.filter(v => v !== null).sort((p, q) => p - q);
+          const bgLvl = bgv === null ? null : -bgv, barLow = bv.length ? bv[Math.floor(bv.length * 0.25)] : null;
+          if (sv === null || bgLvl === null || barLow === null || barLow < bgLvl + (sv - bgLvl) * 0.6) { if (globalThis.DBG) console.log('7 no confirmado'); return null; }
         }
         chars.push({ ch: is7 ? '7' : '1', x0: r.x0, x1: r.x1 });
         continue;
@@ -281,9 +316,62 @@
       }
       if (opts.size !== 1) { if (globalThis.DBG) console.log("bad/unsure", segs.map(v => v.toFixed(2)).join(","), [...opts]); return null; }
       const ch = [...opts][0];
+      // Revisión en la foto (brillo normal, no la máscara): los segmentos que este número tiene APAGADOS
+      // tienen que verse como fondo. Si uno se ve casi tan fuerte como los prendidos (centro quemado,
+      // reflejo, segmento perdido), no se confía. Esto evita leer un 8 como 0 o 5, etc.
+      if (m.lum) {
+        const L = m.lum, sg = m.dark ? -1 : 1;
+        const boxes = [[0.3, 0.7, 0, 0.2], [0.68, 1, 0.17, 0.42], [0.68, 1, 0.58, 0.83], [0.3, 0.7, 0.8, 1], [0, 0.32, 0.58, 0.83], [0, 0.32, 0.17, 0.42], [0.3, 0.7, 0.38, 0.62]];
+        const strength = bx => { const v = [];
+          for (let y = Y(bx[2]); y <= Y(bx[3]); y++) for (let x = X(bx[0]); x <= X(bx[1]); x++) { const xo = Math.round(x - off - bestS * (y - cy)); if (xo >= 0 && xo < w && y >= 0 && y < h) v.push(sg * L[y * w + xo]); }
+          v.sort((p, q) => p - q); return v.length ? v[Math.floor(v.length * 0.85)] : null; };
+        const on = SEGON[ch], sOn = [], sOff = [];
+        boxes.forEach((bx, i) => { const v = strength(bx); if (v !== null) (on[i] === '1' ? sOn : sOff).push(v); });
+        if (sOn.length && sOff.length) {
+          if (m.bgL == null) { const all = []; for (let i = 0; i < L.length; i += 5) all.push(sg * L[i]); all.sort((p, q) => p - q); m.bgL = all[all.length >> 1]; }
+          const onMin = Math.min(...sOn), offMax = Math.max(...sOff);
+          const onSorted = sOn.slice().sort((p, q) => p - q), onMed = onSorted[onSorted.length >> 1];
+          // y los prendidos tienen que verse parejos (un segmento "fantasma" apagado se ve más débil)
+          if (onMin < m.bgL + (onMed - m.bgL) * 0.55) { if (globalThis.DBG) console.log('onseg debil', ch); return null; }
+          if (offMax > m.bgL + (onMin - m.bgL) * 0.6) { if (globalThis.DBG) console.log('offseg', ch, onMin, offMax, m.bgL); return null; }
+        }
+      }
       chars.push({ ch, x0: r.x0, x1: r.x1 });
     }
     if (!chars.length) return null;
+    // Candados contra números perdidos (lo peor: leer 2.5 cuando dice 2.80):
+    const fx0 = chars[0].x0, lx1 = chars[chars.length - 1].x1;
+    // 1) entre el primer y el último número no puede haber pedazos de otro número que no se leyó
+    for (const r of skipped) if (r.x1 > fx0 && r.x0 < lx1 && r.y1 - r.y0 + 1 >= H * 0.25) { if (globalThis.DBG) console.log('guard1'); return null; }
+    // 2) justo antes o después tampoco (un número que no se entendió completo)
+    for (const r of skipped) if ((r.x1 <= fx0 && fx0 - r.x1 < digW * 1.2) && r.y1 - r.y0 + 1 >= H * 0.45) { if (globalThis.DBG) console.log('guard2a'); return null; }
+    for (const r of skipped) if ((r.x0 >= lx1 && r.x0 - lx1 < digW * 0.8) && r.y1 - r.y0 + 1 >= H * 0.6) { if (globalThis.DBG) console.log('guard2b'); return null; }
+    // 3) un número cortado por la orilla del recuadro, pegado al primero o al último
+    for (const c of edgeComps) {
+      let cx0 = 1e9, cx1 = -1, inBandPx = 0;
+      for (const p of c.px) { const [x, y] = sx(p); if (y < top || y > bot) continue; inBandPx++; if (x < cx0) cx0 = x; if (x > cx1) cx1 = x; }
+      if (inBandPx < H * H * 0.02) continue;
+      const near = (cx1 >= fx0 - digW * 1.3 && cx1 < fx0) || (cx0 <= lx1 + digW * 1.3 && cx0 > lx1);
+      const ch = c.y1 - c.y0 + 1, cw = c.x1 - c.x0 + 1;
+      if (near && ch < H * 1.15 && ch > H * 0.4 && cw < digW * 1.5) { if (globalThis.DBG) console.log('guard3'); return null; }
+    }
+    // 5) todos los números tienen que verse igual de fuertes: un número "fantasma" (segmentos apagados
+    //    que se ven un poco, en LED y VFD) es más débil que los de verdad
+    if (m.gray) {
+      const G = m.gray, sg = m.dark ? -1 : 1, all = [];
+      for (let i = 0; i < G.length; i += 7) all.push(sg * G[i]);
+      all.sort((a, b) => a - b);
+      const bgv = all[all.length >> 1], str = [];
+      for (const c of chars) {
+        let sum = 0, n = 0;
+        for (let y = top; y <= bot; y++) for (let x = c.x0; x <= c.x1; x++) if (sm[y * W2 + x]) { const xo = Math.round(x - off - bestS * (y - cy)); if (xo >= 0 && xo < w) { sum += sg * G[y * w + xo]; n++; } }
+        str.push(n ? sum / n - bgv : 0);
+      }
+      const mx = Math.max(...str);
+      if (str.some(v => v < mx * 0.6)) { if (globalThis.DBG) console.log('weak', str.map(v=>v.toFixed(0)).join(',')); return null; }
+    }
+    // 4) los números van parejos: si entre dos hay un hueco como de un número entero, falta uno
+    for (let i = 1; i < chars.length; i++) if (chars[i].x0 - chars[i - 1].x1 > digW * 0.9 && chars[i].x1 - chars[i].x0 + 1 >= digW * 0.55) { if (globalThis.DBG) console.log('guard4'); return null; }
     let out = '';
     for (let i = 0; i < chars.length; i++) {
       out += chars[i].ch;
@@ -310,22 +398,50 @@
   //    saca de lo MÁS brillante de lo rojo (el centro del segmento es casi blanco: rojo alto y algo de verde)
   //  - LCD (Vision Tech, fondo azul claro y números oscuros): números oscuros en gris
   function readRGBA(d, w, h) {
-    const n = w * h, rs = [];
-    let redPx = 0;
-    for (let i = 0; i < d.length; i += 4) if (d[i] > 110 && d[i] - d[i + 1] > 80) { redPx++; rs.push(d[i]); }
+    const n = w * h;
+    // ¿pantalla de color que brilla (LED / VFD: roja, verde, azul, ámbar…)? Se busca el color que más
+    // se repite entre los pixeles bien coloreados.
+    const hueOf = (r, g, b, minSat) => { const mx = Math.max(r, g, b), mn = Math.min(r, g, b); if (mx - mn < 30 || mx < 100 || (mx - mn) / mx < minSat) return -1;
+      let hh = mx === r ? (g - b) / (mx - mn) : mx === g ? 2 + (b - r) / (mx - mn) : 4 + (r - g) / (mx - mn); hh = (hh * 60 + 360) % 360; return Math.floor(hh / 30); };
+    const hist = new Int32Array(12); let colored = 0, colLum = 0, colMax = 0;
+    for (let i = 0; i < d.length; i += 4) { const hb = hueOf(d[i], d[i + 1], d[i + 2], 0.6); if (hb >= 0) { hist[hb]++; colored++; colLum += d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114; colMax += Math.max(d[i], d[i + 1], d[i + 2]); } }
+    let dom = 0; for (let b = 1; b < 12; b++) if (hist[b] > hist[dom]) dom = b;
     const tries = [], masks = [];
     const lum = new Uint8Array(n);
     for (let i = 0, j = 0; j < n; i += 4, j++) lum[j] = (d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000;
-    if (redPx > n * 0.04) {
-      rs.sort((a, b) => a - b);
-      const Rmax = rs[Math.floor(rs.length * 0.98)];
-      const led = new Uint8Array(n), red = new Uint8Array(n);
+    // (en LED lo de color es lo que brilla; en una LCD azul los números de color son lo oscuro)
+    const lumSorted = Uint8Array.from(lum).sort();
+    const isLed = colored > n * 0.04 && hist[dom] > colored * 0.35 && colMax / colored > lumSorted[n >> 1] + 40;
+    if (colored > n * 0.02) {
+      // solo cuenta lo que es de ESE color (los reflejos blancos de la luz no cuentan). El centro del
+      // segmento sale casi blanco en la cámara (saturado), por eso se suma el 2º canal más fuerte.
+      const ok = new Uint8Array(n), mxs = [];
       for (let i = 0, j = 0; j < n; i += 4, j++) {
-        red[j] = d[i];
-        led[j] = (d[i] > 110 && d[i] - d[i + 1] > 80) ? Math.min(255, Math.max(0, d[i] - (Rmax - 70)) * 2 + Math.min(d[i + 1], 105)) : 0;
+        const hb = hueOf(d[i], d[i + 1], d[i + 2], 0.18);
+        if (hb >= 0 && (Math.abs(hb - dom) <= 1 || Math.abs(hb - dom) === 11)) { ok[j] = 1; mxs.push(Math.max(d[i], d[i + 1], d[i + 2])); }
       }
-      tries.push([led, false, 0.45], [red, false, 0.45]);
-      // además: umbral calculado solo con lo rojo (el vidrio negro no cuenta), a dos alturas
+      mxs.sort((a, b) => a - b);
+      const Cmax = mxs[Math.floor(mxs.length * 0.98)];
+      // centros quemados (blancos) de un segmento: quedan como hoyitos rodeados de color. Se rellenan.
+      // Un reflejo blanco grande no queda encerrado, así que no se rellena.
+      // (primero se cierra un poquito lo de color para que el granito de la cámara no abra caminos)
+      const okc = new Uint8Array(n);
+      for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const q = y * w + x; if (ok[q] || ok[q - 1] + ok[q + 1] + ok[q - w] + ok[q + w] >= 2) okc[q] = 1; }
+      const reach = new Uint8Array(n), st = [];
+      for (let x = 0; x < w; x++) for (const y of [0, h - 1]) { const q = y * w + x; if (!okc[q] && !reach[q]) { reach[q] = 1; st.push(q); } }
+      for (let y = 0; y < h; y++) for (const x of [0, w - 1]) { const q = y * w + x; if (!okc[q] && !reach[q]) { reach[q] = 1; st.push(q); } }
+      while (st.length) { const q = st.pop(), x = q % w, y = (q - x) / w;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue; const r2 = yy * w + xx; if (!okc[r2] && !reach[r2]) { reach[r2] = 1; st.push(r2); } } }
+      const hole = new Uint8Array(n);
+      for (let j = 0; j < n; j++) if (!okc[j] && !reach[j] && lum[j] > 150) hole[j] = 1;
+      const led = new Uint8Array(n);
+      for (let i = 0, j = 0; j < n; i += 4, j++) {
+        if (hole[j]) { led[j] = 255; continue; }
+        if (!ok[j]) continue;
+        const r = d[i], g = d[i + 1], b = d[i + 2], mx = Math.max(r, g, b), mid = r + g + b - mx - Math.min(r, g, b);
+        led[j] = Math.min(255, Math.max(0, mx - (Cmax - 70)) * 2 + Math.min(mid, 105));
+      }
+      tries.push([led, false, 0.45, true]);
       const lb = blur(led, w, h), vals = [];
       for (let j = 0; j < n; j++) if (lb[j] > 0) vals.push(lb[j]);
       if (vals.length > 50) {
@@ -333,39 +449,49 @@
         for (const extra of [0, 0.35]) {
           const t2 = th + extra * (255 - th) * 0.5, mm = new Uint8Array(n);
           for (let j = 0; j < n; j++) mm[j] = lb[j] > t2 ? 1 : 0;
+          mm.gray = lb; mm.dark = false; mm.color = true;
           masks.push(mm);
         }
       }
-    } else {
-      // LCD: no tiene segmentos apagados que se vean, así que se puede aceptar lo gris claro (reflejos)
-      tries.push([lum, true, 0.25], [lum, true, 0.45], [lum, false, 0.45]);
     }
+    // Siempre también por brillo normal (números oscuros sobre claro o claros sobre oscuro). Si la
+    // cámara quemó el centro de un segmento LED (se ve blanco) el color no lo ve, y si hay un reflejo
+    // blanco el brillo se equivoca: por eso todas las formas que lean algo tienen que coincidir.
+    tries.push([lum, false, 0.45]);
+    if (!isLed) tries.push([lum, true, 0.25], [lum, true, 0.45]);
     // se prueban todas las formas; si dos lecturas no coinciden, no se confía en ninguna
     const got = [];
-    for (const [g, dark, k] of tries) masks.push(localMask(blur(g, w, h), w, h, dark, k));
+    for (const [g, dark, k, color] of tries) { const mm = localMask(blur(g, w, h), w, h, dark, k); mm.color = !!color; masks.push(mm); }
+    let gotColor = false;
     for (const mm of masks) {
+      mm.lum = lum; if (mm.dark == null) mm.dark = false;
       const t = toWeight(readMask(mm, w, h));
-      if (t) got.push(t);
+      if (t) { got.push(t); if (mm.color) gotColor = true; }
     }
-    // gana la lectura que más se repite; si hay empate entre dos distintas, no se confía
-    if (!got.length) return '';
-    const cnt = {};
-    for (const t of got) cnt[t] = (cnt[t] || 0) + 1;
-    const best = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a]);
-    if (best.length > 1 && cnt[best[0]] === cnt[best[1]]) return '';
-    return best[0];
+    // pantalla LED de color: lo leído por brillo solo vale si lo leído por color dice lo mismo
+    // (un reflejo blanco engaña al brillo, no al color)
+    if (isLed && got.length && !gotColor) return '';
+    // reflejo blanco grande (luz del techo, linterna) en una pantalla LED: tapa números, no se lee
+    if (isLed && got.length) {
+      let glare = 0;
+      for (let i = 0, j = 0; j < n; i += 4, j++) { const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]); if (lum[j] > 215 && (mx - mn) / mx < 0.1) glare++; }
+      if (glare > n * 0.01) return '';
+    }
+    // si dos formas de leer dan números distintos, no se confía en ninguna
+    if (!got.length || got.some(t => t !== got[0])) return '';
+    return got[0];
   }
 
-  // Convierte lo leído en un peso válido (lbs) o '' si no tiene sentido.
-  // Las dos básculas del trabajo marcan SIEMPRE 2 decimales y suben de 0.05 en 0.05 lb
-  // (ej. 2.80, 4.75, 56.90), así que una lectura como "2.1" o "4.13" es un error y se descarta.
+  // Convierte lo leído en un peso válido o '' si no tiene sentido. Sirve para cualquier báscula:
+  // siempre con punto decimal y de 1 a 3 decimales (ej. 2.8, 2.80, 2.800). Que el número de decimales
+  // sea siempre el mismo en la misma báscula lo revisa la página (ver scaleFormatOk).
   function toWeight(t) {
     t = String(t || '').replace(/[^0-9.]/g, '').replace(/^\.+|\.+$/g, '');
-    if (!/^\d{1,3}\.\d[05]$/.test(t)) return '';
+    if (!/^\d{1,3}\.\d{1,3}$/.test(t)) return '';
     if (/^0\d/.test(t)) return '';
     const v = parseFloat(t);
-    if (!(v > 0) || v > 300) return '';
-    return String(Math.round(v * 1000) / 1000);
+    if (!(v > 0) || v > 999) return '';
+    return t; // tal cual se ve (con sus decimales), ej. "2.80"
   }
 
   root.CLSScale = { read, readRGBA, toWeight };

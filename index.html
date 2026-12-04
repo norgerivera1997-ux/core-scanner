@@ -171,7 +171,7 @@ body.padOpen{padding-bottom:440px}
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script src="parser.js?v=poco1"></script>
-<script src="bascula.js?v=b3"></script>
+<script src="bascula.js?v=b4"></script>
 <script src="voz.js?v=v4"></script>
 <script>
 {
@@ -327,9 +327,10 @@ function finishFromAcc() {
 }
 // ===== Linterna (flash) =====
 let torchOn = false;
-async function setTorch(on) {
+// quiet = la cambia la app sola (báscula): no avisa ni cambia lo que el usuario dejó guardado
+async function setTorch(on, quiet) {
   const s = $('v').srcObject, tr = s && s.getVideoTracks()[0];
-  if (!tr) { st('Primero se tiene que abrir la cámara.', 'err'); return; }
+  if (!tr) { if (!quiet) st('Primero se tiene que abrir la cámara.', 'err'); return; }
   const caps = tr.getCapabilities ? tr.getCapabilities() : {};
   try {
     if (caps.torch === false) throw new Error('no');
@@ -337,10 +338,10 @@ async function setTorch(on) {
     torchOn = on;
   } catch (e) {
     torchOn = false;
-    st('Este teléfono no deja prender la linterna desde la página. Actualiza el iPhone (iOS) a la versión más nueva y vuelve a probar.', 'warn');
+    if (!quiet) st('Este teléfono no deja prender la linterna desde la página. Actualiza el iPhone (iOS) a la versión más nueva y vuelve a probar.', 'warn');
   }
   $('torch').classList.toggle('on', torchOn);
-  try { localStorage.setItem('cls_torch', torchOn ? '1' : '0'); } catch (e) {}
+  if (!quiet) try { localStorage.setItem('cls_torch', torchOn ? '1' : '0'); } catch (e) {}
 }
 function drawAuto() {
   const bar = $('autobar'); bar.innerHTML = '';
@@ -950,7 +951,14 @@ function showRound() {
 // Si falta el grupo, el nombre no está claro, es FIS/FT, etc., no envía solo: te deja revisar y tocar Enviar.
 // En Aéreo el peso sale de la báscula (viene prendido; se puede apagar con el botón si hace falta)
 let scaleOn = true; try { scaleOn = localStorage.getItem('cls_scale2') !== '0'; } catch (e) {}
-let scaleSeen = [];
+let scaleSeen = [], torchForScale = false;
+let scaleDec = null; try { const v = localStorage.getItem('cls_scale_dec'); if (v !== null) scaleDec = +v; } catch (e) {}
+function decOf(w) { const i = String(w).indexOf('.'); return i < 0 ? 0 : String(w).length - i - 1; }
+// ¿el número aparece impreso en la etiqueta? (en Aéreo el peso NUNCA se saca del label)
+function inLabel(w) {
+  const v = parseFloat(w); if (!(v > 0) || !labelText) return false;
+  return (labelText.match(/\d+(?:[.,]\d+)?/g) || []).some(t => Math.abs(parseFloat(t.replace(',', '.')) - v) < 0.001);
+}
 let scaleActive = false, scaleLooping = false, scaleLocked = '', scaleTimer = null, nameReady = true, scaleNext = null;
 // Después de la etiqueta: Ocean → dimensiones por voz; Aéreo con voz → peso con la cámara; si no, como antes
 function weightStep() {
@@ -964,6 +972,9 @@ function scaleBanner(big, small, ok) {
 function scaleLive(t, cls) { const l = $('live'); l.innerHTML = esc(t); l.className = 'live' + (cls ? ' ' + cls : ''); l.style.background = ''; }
 function scaleStart() {
   scaleActive = true; scaleLocked = ''; scaleSeen = []; cancelAutoSend();
+  // la luz de la linterna rebota en la pantalla de la báscula y tapa los números: se apaga solo
+  // mientras se lee la báscula y se vuelve a prender después
+  if (torchOn) { torchForScale = true; setTorch(false, true); }
   padHide();
   $('wt').value = ''; padSync();
   $('scaleUi').classList.remove('hidden'); $('scaleBox').classList.remove('ok');
@@ -984,6 +995,7 @@ function scaleStart() {
 function scaleStop() {
   if (scaleActive && !voiceStage) CLSVoice.stop();
   scaleActive = false; cancelAutoSend();
+  if (torchForScale) { torchForScale = false; setTorch(true, true); }
   $('scaleUi').classList.add('hidden'); $('scaleBox').classList.remove('ok');
 }
 function cancelAutoSend() { if (scaleTimer) { clearTimeout(scaleTimer); scaleTimer = null; } if (scaleNext) { clearTimeout(scaleNext); scaleNext = null; } }
@@ -1021,8 +1033,11 @@ async function scaleLoop() {
         if (w) {
           if (scaleSeen.length && scaleSeen[scaleSeen.length - 1] !== w) scaleSeen = [];
           scaleSeen.push(w);
-          if (scaleSeen.length >= 3) scaleLock(w);
-          else scaleLive('Leyendo… ' + w + ' lbs (confirmando ' + scaleSeen.length + '/3)', 'hint');
+          // si tiene distinta cantidad de decimales que la última báscula leída (ej. 8.8 cuando siempre
+          // es 56.90), se pide más seguridad antes de aceptarlo
+          const need = scaleDec !== null && decOf(w) !== scaleDec ? 6 : 3;
+          if (scaleSeen.length >= need) scaleLock(w);
+          else scaleLive('Leyendo… ' + w + ' lbs (confirmando ' + scaleSeen.length + '/' + need + ')', 'hint');
         } else if (!scaleSeen.length) scaleLive('Buscando el número… pon SOLO el número del peso dentro del recuadro', 'hint');
       } catch (e) {}
     }
@@ -1032,6 +1047,7 @@ async function scaleLoop() {
 }
 function scaleLock(w) {
   scaleLocked = w;
+  scaleDec = decOf(w); try { localStorage.setItem('cls_scale_dec', String(scaleDec)); } catch (e) {}
   $('wt').value = w; padSync();
   $('scaleBox').classList.add('ok');
   beep();
@@ -1060,7 +1076,9 @@ function scaleMaybeSend() {
     return;
   }
   if (!nameReady) { scaleBanner('✓ ' + shown, 'Leyendo el nombre…', true); scaleLive('Peso leído. Esperando el nombre del cliente…', 'ok'); return; }
-  const why = autoBlock();
+  // Aéreo: si el número leído también está impreso en la etiqueta, puede que la cámara haya visto el
+  // label y no la báscula. No se manda solo: tú confirmas.
+  const why = autoBlock() || (mode !== 'ocean' && inLabel(scaleLocked) ? 'Ese número también sale en la etiqueta: confirma que es el de la báscula' : '');
   if (why) {
     // no se envía solo: deja revisar
     scaleStop();
