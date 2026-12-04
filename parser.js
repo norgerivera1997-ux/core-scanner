@@ -64,6 +64,8 @@
     }
     // DHL: el Waybill es un código de 10 dígitos
     if (/DHL|WAYBILL/.test(T) && (t = find(/^\d{10}$/))) return { supplier: 'DHL', tracking: t };
+    // FedEx: 12 dígitos que empiezan con 38 (su tracking de siempre)
+    if (!/USPS|\bUPS\b.*1Z/.test(T) && (t = find(/^(38\d{10})$/))) return { supplier: 'Fedex', tracking: t };
     // FedEx: 12 dígitos sueltos si la etiqueta dice FedEx
     if (/FEDEX|FED EX|TRK/.test(T) && (t = find(/^\d{12}$/))) return { supplier: 'Fedex', tracking: t };
     // Swift: el que empieza con S (por confirmar)
@@ -129,9 +131,18 @@
       }
       return { supplier: 'DHL', tracking: '', review: 'No encontré el Waybill' };
     }
-    if ((m = S.match(new RegExp('TRK\\W{0,3}(' + D + '{12,18})')))) {
+    if ((m = S.match(new RegExp('T[RA][KX]\\W{0,3}(' + D + '{12,18})')))) {
       const n = digits(m[1]).replace(/\D/g, '');
       if (n.length >= 12) return { supplier: 'Fedex', tracking: n.slice(0, 12), review: 'Tracking leído del texto, revísalo' };
+    }
+    // FedEx: el tracking (12 dígitos) casi siempre empieza con 38, ej. 3858 0855 4633. Sirve cuando no se leyó "TRK#".
+    // También sale al final del número largo de abajo: 9632 0019 6 (000 000 0000) 0 00 3858 0855 4633
+    if (/FEDEX|FED EX|F[E3]D[E3]X/.test(S)) {
+      const re = new RegExp('(?:^|[^0-9])(3[8B] ?' + D + '{2} ?' + D + '{4} ?' + D + '{4})(?![0-9])', 'g');
+      while ((m = re.exec(S))) {
+        const n = digits(m[1]).replace(/\D/g, '');
+        if (n.length === 12) return { supplier: 'Fedex', tracking: n, review: 'Tracking leído del texto, revísalo' };
+      }
     }
     if ((m = S.match(new RegExp('\\b1L[S5](' + D + '{8,20})')))) {
       return { supplier: 'Lasership', tracking: '1LS' + digits(m[1]), review: 'Tracking leído del texto, revísalo' };
