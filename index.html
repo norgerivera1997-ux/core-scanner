@@ -95,6 +95,15 @@ body.padOpen{padding-bottom:440px}
   <button class="main" id="shot">Escanear etiqueta</button>
   <div class="autobar" id="autobar"></div>
   <div class="status" id="st"></div>
+  <div id="permTip" class="card hidden" style="border:2px solid #ffd23f">
+    <b>⚡ Para que no te pida permiso cada vez</b>
+    <small style="display:block;margin-top:6px;line-height:1.45">El teléfono tiene <b id="permTipWhat"></b> en "Preguntar". Déjalo en <b>Permitir</b> una sola vez:<br>
+    <b>iPhone (Safari):</b> toca <b>aA</b> (o el ícono de menú ☰) en la barra de dirección → <b>Configuración del sitio web</b> → Cámara: <b>Permitir</b> y Micrófono: <b>Permitir</b>.<br>
+    <b>Para todos los sitios:</b> Ajustes → (Apps →) Safari → Cámara / Micrófono → <b>Permitir</b>.<br>
+    <b>Android (Chrome):</b> toca el candado 🔒 junto a la dirección → Permisos → Cámara y Micrófono: <b>Permitir</b>.<br>
+    Abre el escáner desde Safari/Chrome : si lo abres desde el ícono de la pantalla de inicio, el iPhone puede volver a preguntar.</small>
+    <div class="row" style="margin-top:8px"><button type="button" id="permTipOk">Ya lo hice</button><button type="button" id="permTipHide">No mostrar más</button></div>
+  </div>
 
   <div id="res" class="card hidden">
     <label for="sup">Supplier</label>
@@ -163,7 +172,7 @@ body.padOpen{padding-bottom:440px}
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script src="parser.js?v=poco1"></script>
 <script src="bascula.js?v=b2"></script>
-<script src="voz.js?v=v3"></script>
+<script src="voz.js?v=v4"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -499,6 +508,7 @@ async function startCam() {
     st('Listo. Pasa la cámara por el código de barras y luego acércala al nombre; va juntando los datos poco a poco.', 'good');
   }
   try { if (localStorage.getItem('cls_torch') === '1' && !torchOn) setTorch(true); } catch (e) {}
+  permTip();
   if (!looping) { looping = true; liveLoop(); ocrLoop(); }
 }
 
@@ -1195,8 +1205,22 @@ $('voiceType').onclick = e => {
   if (was === 'dims') { $('d1').focus(); st('Escribe las dimensiones, el peso y la descripción, y toca Enviar.', 'warn'); }
   else { $('vdesc').focus(); st('Escribe la descripción y toca Enviar.', 'warn'); }
 };
-// pedir permiso del micrófono al prender la voz (el iPhone lo pide una vez)
-function warmMic() { const id = CLSVoice.listen(() => {}, () => {}); if (id) setTimeout(() => { CLSVoice.stop(id); checkMic(); }, 1200); else checkMic(); }
+// Permiso del micrófono al prender la voz: si el teléfono ya lo tiene guardado no pregunta nada;
+// si no, lo pide UNA sola vez en esta visita (antes se pedía dos veces: voz + revisión del micrófono).
+async function warmMic() { await CLSVoice.detectMic(true); drawMic(); const m = CLSVoice.mic(); if (m.kind !== 'unknown') micLast = m.kind; permTip(); }
+// ===== Aviso para que el iPhone no vuelva a pedir permisos cada vez =====
+// Safari en iPhone olvida el permiso al cerrar la página si el sitio está en "Preguntar".
+// Se muestra solo si el permiso NO está guardado como "Permitir"; se puede cerrar.
+async function permTip(force) {
+  const card = $('permTip'); if (!card) return;
+  let off = false; try { off = localStorage.getItem('cls_permtip_off') === '1'; } catch (e) {}
+  if (off && !force) { card.classList.add('hidden'); return; }
+  const q = async n => { try { return (await navigator.permissions.query({ name: n })).state; } catch (e) { return 'unknown'; } };
+  const cam = await q('camera'), mic = flowVoice() ? await q('microphone') : 'granted';
+  const need = [cam !== 'granted' && cam !== 'unknown' ? 'Cámara' : '', mic !== 'granted' && mic !== 'unknown' ? 'Micrófono' : ''].filter(Boolean);
+  $('permTipWhat').textContent = need.join(' y ');
+  card.classList.toggle('hidden', !need.length);
+}
 // ===== Qué micrófono se usa: audífono (mejor, menos ruido) o el del teléfono =====
 function micText(m) {
   if (m.kind === 'headset') return '🎧 Micrófono: ' + (m.label || 'audífono') + ' ✓';
@@ -1224,6 +1248,9 @@ document.addEventListener('touchend', function wake() {
   try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) {}
   document.removeEventListener('touchend', wake);
 }, { passive: true });
+
+$('permTipOk').onclick = () => { $('permTip').classList.add('hidden'); setTimeout(() => permTip(), 1500); };
+$('permTipHide').onclick = () => { try { localStorage.setItem('cls_permtip_off', '1'); } catch (e) {} $('permTip').classList.add('hidden'); };
 
 drawAuto();
 show();

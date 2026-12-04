@@ -115,6 +115,7 @@
     rec.interimResults = true;
     rec.maxAlternatives = 1;
     const base = said;
+    rec.onstart = () => { granted = true; };
     rec.onresult = e => {
       let fin = '', mid = '';
       for (let i = 0; i < e.results.length; i++) {
@@ -181,15 +182,28 @@
     return 'unknown';
   }
   let micInfo = { kind: 'unknown', label: '' };
-  async function detectMic() {
+  // Permiso del micrófono ya dado en esta visita (para no volver a pedirlo)
+  let granted = false, probed = false;
+  // Estado guardado en el teléfono, sin preguntar nada: 'granted' | 'denied' | 'prompt' | 'unknown'
+  async function savedState() {
+    try { return (await navigator.permissions.query({ name: 'microphone' })).state; } catch (e) { return 'unknown'; }
+  }
+  async function micState() { const s = await savedState(); return s === 'granted' || granted ? 'granted' : s; }
+  // detectMic(ask): solo abre el micrófono si ask es true y todavía no hay permiso en esta visita.
+  // Sin ask nunca muestra el aviso de permiso: usa la lista de micrófonos que ya conoce el teléfono.
+  async function detectMic(ask) {
     const md = root.navigator && navigator.mediaDevices;
     if (!md || !md.enumerateDevices) return micInfo = { kind: 'unknown', label: '' };
     let label = '', inputs = [];
     try { inputs = (await md.enumerateDevices()).filter(d => d.kind === 'audioinput'); } catch (e) {}
-    // Lo más seguro: abrir el micrófono un instante y ver cuál entrega el teléfono (el que está activo)
-    if (md.getUserMedia && !rec) {
+    const saved = await savedState();
+    // Abrir el micrófono un instante para saber cuál está activo, pero solo si el teléfono ya tiene
+    // el permiso guardado (no sale ningún aviso) o, si no, una sola vez por visita cuando se pide la voz.
+    if (md.getUserMedia && !rec && saved !== 'denied' && (saved === 'granted' || (ask && !probed))) {
+      probed = true;
       try {
         const s = await md.getUserMedia({ audio: true });
+        granted = true;
         const t = s.getAudioTracks()[0];
         label = t ? t.label : '';
         s.getTracks().forEach(x => x.stop());
@@ -218,5 +232,5 @@
     md.addEventListener('devicechange', () => { clearTimeout(t); t = setTimeout(async () => cb(await detectMic()), 600); });
   }
 
-  root.CLSVoice = { numbersIn, dimsIn, weightIn, cleanDesc, weightFromLabel, SUBMIT, CLEAR, supported, listen, stop, clearSaid, listening, say, detectMic, mic, onMicChange };
+  root.CLSVoice = { numbersIn, dimsIn, weightIn, cleanDesc, weightFromLabel, SUBMIT, CLEAR, supported, listen, stop, clearSaid, listening, say, detectMic, micState, mic, onMicChange };
 })(typeof window !== 'undefined' ? window : globalThis);
