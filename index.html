@@ -137,7 +137,7 @@ body.padOpen{padding-bottom:440px}
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script src="parser.js?v=poco1"></script>
-<script src="bascula.js?v=b1"></script>
+<script src="bascula.js?v=b2"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -877,10 +877,10 @@ function showRound() {
 // ===== Peso por báscula (con la cámara) =====
 // Se prende y se apaga con el botón "⚖️ Peso por báscula". Apagado, todo sigue igual que antes (teclado del peso).
 // Prendido: después de leer la etiqueta sale un cartel grande "PESO"; acercas la cámara a la báscula, la app lee
-// el número (tiene que salir igual 3 veces, así espera a que la báscula se quede quieta), lo pone y envía solo.
+// el número con una sola lectura, lo pone y envía solo.
 // Si falta el grupo, el nombre no está claro, es FIS/FT, etc., no envía solo: te deja revisar y tocar Enviar.
 let scaleOn = false; try { scaleOn = localStorage.getItem('cls_scale') === '1'; } catch (e) {}
-let scaleActive = false, scaleLooping = false, scaleReads = [], scaleLocked = '', scaleTimer = null, nameReady = true;
+let scaleActive = false, scaleLooping = false, scaleLocked = '', scaleTimer = null, nameReady = true;
 function weightStep() { if (scaleOn) scaleStart(); else padShow(); }
 function scaleBanner(big, small, ok) {
   $('scaleBanner').innerHTML = esc(big) + '<small>' + esc(small) + '</small>';
@@ -888,7 +888,7 @@ function scaleBanner(big, small, ok) {
 }
 function scaleLive(t, cls) { const l = $('live'); l.innerHTML = esc(t); l.className = 'live' + (cls ? ' ' + cls : ''); l.style.background = ''; }
 function scaleStart() {
-  scaleActive = true; scaleReads = []; scaleLocked = ''; cancelAutoSend();
+  scaleActive = true; scaleLocked = ''; cancelAutoSend();
   padHide();
   $('wt').value = ''; padSync();
   $('scaleUi').classList.remove('hidden'); $('scaleBox').classList.remove('ok');
@@ -936,10 +936,9 @@ async function scaleLoop() {
         const t = $('scaleTest'); t.height = 40; t.width = Math.round(40 * c.width / c.height); t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
         const w = readScale(c);
         if (!scaleActive) break;
-        scaleReads.push(w); if (scaleReads.length > 5) scaleReads.shift();
-        const hits = w ? scaleReads.filter(x => x === w).length : 0;
-        if (w && hits >= 3) scaleLock(w);
-        else scaleLive(w ? 'Leyendo: ' + w + ' lbs… quieto un momento' : 'Buscando el número de la báscula… ponlo dentro del recuadro', 'hint');
+        // con una sola lectura buena basta (el paquete ya está quieto en la báscula)
+        if (w) scaleLock(w);
+        else scaleLive('Buscando el número de la báscula… ponlo dentro del recuadro', 'hint');
       } catch (e) {}
     }
     await new Promise(r => setTimeout(r, 120));
