@@ -183,7 +183,7 @@ body.weighOk .scaleBox{box-shadow:0 0 0 2000px rgba(0,120,50,.35)}
 <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js"></script>
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="parser.js?v=poco1"></script>
+<script src="parser.js?v=amz1"></script>
 <script src="bascula.js?v=b4"></script>
 <script src="voz.js?v=v4"></script>
 <script>
@@ -227,7 +227,7 @@ const NAME_WAIT = 8000;
 const acc = { codes: new Set(), texts: [], trk: null, trkAt: 0, trkSeenAt: 0, name: null, nameSc: 0, nameText: '', nameOk: false, nameHits: new Map(), txtTrk: new Map(), lastAct: 0, ocrN: 0 };
 function accReset() {
   acc.codes = new Set(); acc.texts = []; acc.trk = null; acc.trkAt = 0; acc.trkSeenAt = 0;
-  acc.name = null; acc.nameSc = 0; acc.nameText = ''; acc.nameOk = false; acc.nameHits = new Map(); acc.txtTrk = new Map(); acc.lastAct = 0;
+  acc.name = null; acc.nameSc = 0; acc.nameText = ''; acc.nameOk = false; acc.nameHits = new Map(); acc.txtTrk = new Map(); acc.lastAct = 0; acc.amzHint = false;
   seen.clear(); ocrGen++;
 }
 let ocrGen = 0, ocrBusy = false, liveOrient = null, liveOrientAt = 0;
@@ -266,18 +266,36 @@ async function ocrLoop() {
     const gen = ocrGen;
     try {
       const turn = (liveOrient !== null && Date.now() - liveOrientAt < 6000) ? -liveOrient : 0;
-      const img = rotate(grab(2400), turn);
+      // Amazon: la etiqueta amarilla pegada encima trae el tracking completo pero casi siempre al revés.
+      // Si falta el tracking, de vez en cuando se lee la imagen girada 180° solo para buscarlo ahí.
+      const flip = !acc.trk && (acc.amzHint ? acc.ocrN % 2 === 1 : acc.ocrN % 4 === 3);
+      const img = rotate(grab(2400), turn + (flip ? 180 : 0));
       let text = '';
-      if (acc.ocrN++ % 2) {
+      if (flip) {
+        acc.ocrN++;
+        text = (await worker.recognize(prepForOCR(img), { rotateAuto: true })).data.text;
+        if (!paused && gen === ocrGen && text.trim()) addTrkText(text);
+      } else if (acc.ocrN++ % 2) {
         // una vez sí y otra no: blanco y negro y "texto suelto" (mejor con sombra o letras regadas)
         await worker.setParameters({ tessedit_pageseg_mode: '11' });
         try { text = (await worker.recognize(prepBW(img), { rotateAuto: true })).data.text; } finally { await worker.setParameters({ tessedit_pageseg_mode: '3' }); }
       } else text = (await worker.recognize(prepForOCR(img), { rotateAuto: true })).data.text;
-      if (!paused && gen === ocrGen && text.trim()) addText(text);
+      if (!flip && !paused && gen === ocrGen && text.trim()) addText(text);
     } catch (e) {}
     ocrBusy = false;
   }
   setTimeout(ocrLoop, 120);
+}
+// Lectura girada (etiqueta amarilla de Amazon): solo sirve para el tracking, no para el nombre
+function addTrkText(text) {
+  if (acc.trk) return;
+  const r = CLS.parseLabel([...acc.codes], text);
+  if (r.supplier !== 'Amazon.com' || !/^TBA\d{12}$/.test(r.tracking)) return;
+  if (lastAutoTrk && r.tracking === lastAutoTrk && Date.now() - lastAutoAt < 30000) return;
+  acc.lastAct = Date.now();
+  const k = r.supplier + '|' + r.tracking, n = (acc.txtTrk.get(k) || 0) + 1;
+  acc.txtTrk.set(k, n);
+  if (n >= 2) lockTrk(r);
 }
 function addText(text) {
   const opts = { known, groups: kGroups };
@@ -300,6 +318,7 @@ function addText(text) {
   // cuenta si sale igual en 2 lecturas
   if (!acc.trk) {
     const rT = CLS.parseLabel([...acc.codes], accText());
+    if (rT.supplier === 'Amazon.com' && !rT.tracking) acc.amzHint = true;
     if (trkGood(rT)) lockTrk(rT);
     else if (rT.supplier && rT.tracking && rT.tracking.length >= 8) {
       const k = rT.supplier + '|' + rT.tracking, n = (acc.txtTrk.get(k) || 0) + 1;
@@ -890,6 +909,17 @@ $('shot').onclick = async () => {
   }
   // juntar con lo captado poco a poco: el tracking y el nombre que se leyeron mejor
   if (acc.trk && !trkGood(r)) r = merge(acc.trk, r);
+  // Amazon sin tracking completo: buscarlo en la etiqueta amarilla (viene al revés), leyendo la foto girada
+  if (!acc.trk && (!r.tracking || r.supplier === 'Amazon.com') && !/^TBA\d{12}$/.test(r.tracking || '')) {
+    st('Escribe el peso. Buscando el tracking en la etiqueta amarilla…');
+    const tf = await worker.recognize(prepForOCR(rotate(upright, 180)), { rotateAuto: true }).then(x => x.data.text).catch(() => '');
+    if (id !== scanId) return;
+    const rf = CLS.parseLabel(codes, tf);
+    if (rf.supplier === 'Amazon.com' && /^TBA\d{12}$/.test(rf.tracking)) {
+      labelText += '\n' + tf;
+      r = merge(rf, r);
+    }
+  }
   if (acc.name) {
     const an = CLS.parseLabel(codes, acc.nameText, { known, groups: kGroups });
     if (an.nameScore > r.nameScore || (acc.nameOk && !r.knownHit && an.nameScore >= r.nameScore)) r = merge(r, an);

@@ -68,12 +68,39 @@
   }
 
   // ---------- 2) Texto de la etiqueta (OCR) ----------
+  // Amazon: el tracking es TBA + 12 dígitos. Puede salir en la etiqueta principal (a veces partido en 2 líneas
+  // o tapado por la etiqueta amarilla) o en la etiqueta amarilla pegada encima (letra chiquita y al revés).
+  // Solo se acepta con los 12 dígitos completos: un pedazo (lo que queda visible debajo de la amarilla) no sirve.
+  function amazonFromText(S) {
+    const whole = new Map(), joined = new Map();
+    let partial = false, m;
+    const add = (map, n) => map.set(n, (map.get(n) || 0) + 1);
+    const reOne = new RegExp('[T7I][B8]A ?(' + D + '{4,20})', 'g');
+    while ((m = reOne.exec(S))) {
+      const n = digits(m[1]).replace(/\D.*$/, '');
+      if (n.length >= 12) add(whole, n.slice(0, 12));
+      else partial = true;
+    }
+    // número partido en dos líneas: TBA3371288 / 45501… (solo si junto da exactamente 12)
+    const reTwo = new RegExp('[T7I][B8]A ?(' + D + '{4,11}) *\\n *(' + D + '{1,11})(?![0-9])', 'g');
+    while ((m = reTwo.exec(S))) {
+      const a = digits(m[1]).replace(/\D/g, ''), b = digits(m[2]).replace(/\D/g, '');
+      if (a.length < 12 && (a + b).length === 12) add(joined, a + b);
+    }
+    const best = map => [...map.entries()].sort((x, y) => y[1] - x[1])[0];
+    const w = best(whole), j = best(joined);
+    if (w) return { supplier: 'Amazon.com', tracking: 'TBA' + w[0], review: 'Tracking leído del texto, revísalo' };
+    if (j) return { supplier: 'Amazon.com', tracking: 'TBA' + j[0], review: 'Tracking de Amazon leído en 2 líneas, revísalo' };
+    if (partial) return { supplier: 'Amazon.com', tracking: '', review: 'Tracking de Amazon incompleto: acerca la cámara a la etiqueta amarilla' };
+    return null;
+  }
+
   function fromText(T) {
     const S = T.replace(/[ \t]+/g, ' ');
     let m;
-    if ((m = S.match(new RegExp('T[B8]A(' + D + '{9,16})')))) {
-      const n = digits(m[1]).replace(/\D.*$/, '');
-      if (n.length >= 9) return { supplier: 'Amazon.com', tracking: 'TBA' + n.slice(0, 12), review: 'Tracking leído del texto, revísalo' };
+    {
+      const a = amazonFromText(S);
+      if (a) return a;
     }
     if ((m = S.match(new RegExp('[G6]FU[S5](' + D + '{10,22})')))) {
       const n = digits(m[1]).replace(/\D.*$/, '');
