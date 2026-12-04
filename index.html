@@ -26,6 +26,12 @@ input,select{font:inherit;font-size:16px;width:100%;padding:10px;border-radius:1
 .live{position:absolute;left:8px;right:8px;bottom:8px;background:rgba(0,0,0,.65);border-radius:10px;padding:8px 10px;font-size:14px;text-align:center}
 .live.ok{background:rgba(47,191,113,.85);color:#06140c;font-weight:600}
 .live.hint{background:rgba(255,122,26,.85);color:#111;font-weight:600}
+.live .ln{padding:3px 6px;border-radius:7px;margin:2px 0;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.live .ln.ok{background:rgba(47,191,113,.9);color:#06140c;font-weight:700}
+.live .ln.mid{background:rgba(255,122,26,.85);color:#111;font-weight:600}
+.live .clr{font-size:11px;opacity:.7;margin-top:2px}
+.torch{position:absolute;top:8px;right:8px;width:52px;height:52px;min-height:0;margin:0;padding:0;border-radius:50%;font-size:24px;background:rgba(0,0,0,.55);border:2px solid rgba(255,255,255,.35)}
+.torch.on{background:#ffd23f;border-color:#ffd23f}
 .frame.ok{border:3px solid var(--ok)}
 .autobar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:13px;color:var(--mut)}
 .autobar button{width:auto;min-height:36px;padding:6px 10px;margin:0;font-size:13px;background:#0c131a;border:1px solid #2c3b4a}
@@ -58,7 +64,7 @@ body.padOpen{padding-bottom:440px}
 </div>
 
 <div id="app" class="hidden">
-  <div class="cam"><video id="v" playsinline muted autoplay></video><div class="frame"></div><div class="live" id="live">Buscando código de barras…</div></div>
+  <div class="cam"><video id="v" playsinline muted autoplay></video><div class="frame"></div><button type="button" class="torch" id="torch" title="Linterna">🔦</button><div class="live" id="live">Buscando código de barras…</div></div>
   <button class="main" id="shot">Escanear etiqueta</button>
   <div class="autobar" id="autobar"></div>
   <div class="status" id="st"></div>
@@ -114,7 +120,7 @@ body.padOpen{padding-bottom:440px}
 <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js"></script>
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="parser.js?v=usps22"></script>
+<script src="parser.js?v=poco1"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -145,29 +151,148 @@ let paused = false, looping = false;
 // Cuando el tracking se lee bien, la etiqueta está a buena distancia y el teléfono quieto ~0.7 s,
 // la app escanea sola (igual que tocar "Escanear etiqueta").
 let auto = true; try { auto = localStorage.getItem('cls_auto') !== '0'; } catch (e) {}
-// qué tan grande debe verse el código de barras (parte del ancho de la cámara) para escanear
-const DIST = { cerca: 0.40, normal: 0.30, lejos: 0.22 };
-let distMode = 'normal'; try { distMode = localStorage.getItem('cls_dist') || 'normal'; } catch (e) {}
-if (!DIST[distMode]) distMode = 'normal';
-// La etiqueta NO tiene que estar dentro del recuadro ni centrada: si el tracking se lee bien
-// y el código se ve a buena distancia, escanea aunque esté de lado, en una esquina o salida del cuadro.
-const HOLD_MS = 450;
-let lastGeom = null, holdTrk = '', holdSince = 0, lastAutoTrk = '', lastAutoAt = 0, autoShot = false;
-let goodGeom = null, goodGeomAt = 0; // último tamaño del código visto (vale ~1.5 s aunque un cuadro salga borroso)
+let lastGeom = null, lastAutoTrk = '', lastAutoAt = 0, autoShot = false;
+// Si ya tiene el tracking pero el nombre no sale claro en este tiempo, toma una foto completa como antes
+const NAME_WAIT = 8000;
+// ===== Captura poco a poco =====
+// La app va juntando lo que ve mientras mueves la cámara: el tracking (código de barras o el número impreso)
+// y el nombre del cliente por separado. No hace falta que todo salga en la misma foto.
+const acc = { codes: new Set(), texts: [], trk: null, trkAt: 0, trkSeenAt: 0, name: null, nameSc: 0, nameText: '', nameOk: false, nameHits: new Map(), txtTrk: new Map(), lastAct: 0, ocrN: 0 };
+function accReset() {
+  acc.codes = new Set(); acc.texts = []; acc.trk = null; acc.trkAt = 0; acc.trkSeenAt = 0;
+  acc.name = null; acc.nameSc = 0; acc.nameText = ''; acc.nameOk = false; acc.nameHits = new Map(); acc.txtTrk = new Map(); acc.lastAct = 0;
+  seen.clear(); ocrGen++;
+}
+let ocrGen = 0, ocrBusy = false, liveOrient = null, liveOrientAt = 0;
+const accText = () => acc.texts.join('\n');
+const isTrkNote = n => /tracking|Waybill|transportista/i.test(n);
+const trkGood = r => !!(r && r.supplier && r.tracking && !r.notes.some(isTrkNote));
+const esc = s => String(s || '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+function lockTrk(r) {
+  const was = acc.trk;
+  acc.trk = r; acc.trkSeenAt = Date.now(); acc.lastAct = Date.now();
+  if (!was) { acc.trkAt = Date.now(); beep(); }
+}
+// Junta el tracking de una lectura con el nombre de otra
+function merge(rT, rN) {
+  const out = Object.assign({}, rN);
+  out.supplier = rT.supplier; out.supplierId = rT.supplierId; out.tracking = rT.tracking;
+  out.candidates = rT.candidates; out.codes = rT.codes;
+  if (rT.fis && !out.fis) { out.fis = true; out.fisTag = rT.fisTag; out.group = 'PBM'; }
+  if (!out.group) out.group = rT.group;
+  out.notes = [...new Set([...rT.notes.filter(isTrkNote), ...rN.notes.filter(n => !isTrkNote(n)), ...(rT.fis ? rT.notes.filter(n => /^Paquete F/.test(n)) : [])])];
+  out.needsReview = out.notes.length > 0;
+  return out;
+}
+function accResult() {
+  const opts = { known, groups: kGroups }, codes = [...acc.codes];
+  const rAll = CLS.parseLabel(codes, accText(), opts);
+  const rT = acc.trk ? Object.assign({}, rAll, { supplier: acc.trk.supplier, supplierId: acc.trk.supplierId, tracking: acc.trk.tracking, notes: acc.trk.notes.filter(isTrkNote).concat(rAll.notes.filter(n => !isTrkNote(n))), candidates: codes.filter(c => c !== acc.trk.tracking && c.length >= 8 && c.length <= 40) }) : rAll;
+  const rN = acc.name ? CLS.parseLabel(codes, acc.nameText, opts) : rAll;
+  return merge(rT, rN);
+}
+// Lector de texto en vivo: lee lo que esté frente a la cámara (el nombre de cerca, el tracking impreso…)
+async function ocrLoop() {
+  const v = $('v');
+  if (!paused && worker && v.videoWidth && !ocrBusy) {
+    ocrBusy = true;
+    const gen = ocrGen;
+    try {
+      const turn = (liveOrient !== null && Date.now() - liveOrientAt < 6000) ? -liveOrient : 0;
+      const img = rotate(grab(2400), turn);
+      let text = '';
+      if (acc.ocrN++ % 2) {
+        // una vez sí y otra no: blanco y negro y "texto suelto" (mejor con sombra o letras regadas)
+        await worker.setParameters({ tessedit_pageseg_mode: '11' });
+        try { text = (await worker.recognize(prepBW(img), { rotateAuto: true })).data.text; } finally { await worker.setParameters({ tessedit_pageseg_mode: '3' }); }
+      } else text = (await worker.recognize(prepForOCR(img), { rotateAuto: true })).data.text;
+      if (!paused && gen === ocrGen && text.trim()) addText(text);
+    } catch (e) {}
+    ocrBusy = false;
+  }
+  setTimeout(ocrLoop, 120);
+}
+function addText(text) {
+  const opts = { known, groups: kGroups };
+  acc.texts.push(text); if (acc.texts.length > 6) acc.texts.shift();
+  const r = CLS.parseLabel([...acc.codes], text, opts);
+  // si en esta lectura sale el tracking del paquete que ya se envió, no es de este paquete
+  if (lastAutoTrk && r.tracking === lastAutoTrk && Date.now() - lastAutoAt < 30000) { acc.texts.pop(); return; }
+  const sc = textScore(r, text);
+  if (r.search) {
+    acc.lastAct = Date.now();
+    const hits = (acc.nameHits.get(r.search) || 0) + 1; acc.nameHits.set(r.search, hits);
+    const special = /^(CoreONE|Orion Services|Steffie Mando)$/.test(r.search);
+    const solid = (r.nameScore >= 2.5 || special) && (r.knownHit || r.msGroup || special || hits >= 2);
+    if (!acc.nameOk) {
+      if (!acc.name || sc > acc.nameSc || solid) { acc.name = r; acc.nameSc = sc; acc.nameText = text; }
+      if (solid) { acc.nameOk = true; beep(); }
+    } else if (r.knownHit && !acc.name.knownHit) { acc.name = r; acc.nameSc = sc; acc.nameText = text; }
+  }
+  // tracking leído del texto (cuando el código de barras está doblado o no se ve):
+  // cuenta si sale igual en 2 lecturas
+  if (!acc.trk) {
+    const rT = CLS.parseLabel([...acc.codes], accText());
+    if (trkGood(rT)) lockTrk(rT);
+    else if (rT.supplier && rT.tracking && rT.tracking.length >= 8) {
+      const k = rT.supplier + '|' + rT.tracking, n = (acc.txtTrk.get(k) || 0) + 1;
+      acc.txtTrk.set(k, n);
+      if (n >= 2) lockTrk(rT);
+    }
+  }
+}
+function drawLive() {
+  const live = $('live'), frame = document.querySelector('.cam .frame');
+  const t = acc.trk, n = acc.name, now = Date.now();
+  let h = '';
+  if (t) h += `<div class="ln ${trkGood(t) ? 'ok' : 'mid'}">📦 ✓ ${esc(t.supplier)} · ${esc(t.tracking)}${trkGood(t) ? '' : ' (revisar)'}</div>`;
+  else if (lastAutoTrk && now - lastAutoAt < 30000 && [...seen.keys()].length && !acc.codes.size) h += `<div class="ln">Ya escaneado · pon el siguiente paquete</div>`;
+  else h += `<div class="ln">📦 Tracking: ${acc.codes.size ? 'leyendo… muévete al código de barras' : 'apunta al código de barras'}</div>`;
+  const left = t && !acc.nameOk && auto ? Math.max(0, Math.ceil((NAME_WAIT - (now - acc.trkAt)) / 1000)) : 0;
+  if (acc.nameOk) h += `<div class="ln ok">👤 ✓ ${esc(n.search)}</div>`;
+  else if (n && n.search) h += `<div class="ln mid">👤 ¿${esc(n.search)}? acerca más al nombre${left ? ' · ' + left : ''}</div>`;
+  else h += `<div class="ln">👤 Cliente: acerca la cámara al nombre${left ? ' · ' + left : ''}</div>`;
+  if (t || n) h += `<div class="clr">toca aquí para borrar y empezar de nuevo</div>`;
+  live.innerHTML = h; live.className = 'live'; live.style.background = '';
+  frame.classList.toggle('ok', !!(t && acc.nameOk));
+}
+// Abre el resultado con lo captado (tracking + nombre) sin tomar otra foto
+function finishFromAcc() {
+  const r = accResult();
+  paused = true; scanId++; padDismissed = false;
+  group = ''; fis = false; $('fdesc').value = ''; $('wt').value = ''; $('nm').placeholder = '';
+  fill(r);
+  if (last.tracking) { lastAutoTrk = last.tracking; lastAutoAt = Date.now(); }
+  $('notes').textContent = last.notes.join(' · ');
+  $('res').classList.remove('hidden');
+  beep();
+  if (last.tracking) padShow();
+  st(last.needsReview ? 'Revisa los datos y escribe el peso.' : 'Todo leído. Escribe el peso y toca Enviar.', last.needsReview ? 'warn' : 'good');
+}
+// ===== Linterna (flash) =====
+let torchOn = false;
+async function setTorch(on) {
+  const s = $('v').srcObject, tr = s && s.getVideoTracks()[0];
+  if (!tr) { st('Primero se tiene que abrir la cámara.', 'err'); return; }
+  const caps = tr.getCapabilities ? tr.getCapabilities() : {};
+  try {
+    if (caps.torch === false) throw new Error('no');
+    await tr.applyConstraints({ advanced: [{ torch: on }] });
+    torchOn = on;
+  } catch (e) {
+    torchOn = false;
+    st('Este teléfono no deja prender la linterna desde la página. Actualiza el iPhone (iOS) a la versión más nueva y vuelve a probar.', 'warn');
+  }
+  $('torch').classList.toggle('on', torchOn);
+  try { localStorage.setItem('cls_torch', torchOn ? '1' : '0'); } catch (e) {}
+}
 function drawAuto() {
   const bar = $('autobar'); bar.innerHTML = '';
   const t = document.createElement('button'); t.type = 'button';
   t.textContent = auto ? '⚡ Automático: SÍ' : 'Automático: NO'; if (auto) t.className = 'sel';
-  t.onclick = () => { auto = !auto; try { localStorage.setItem('cls_auto', auto ? '1' : '0'); } catch (e) {} holdSince = 0; drawAuto(); };
+  t.onclick = () => { auto = !auto; try { localStorage.setItem('cls_auto', auto ? '1' : '0'); } catch (e) {} if (acc.trk) acc.trkAt = Date.now(); drawAuto(); };
   bar.appendChild(t);
-  if (!auto) return;
-  bar.insertAdjacentHTML('beforeend', '<span>Distancia:</span>');
-  for (const m of ['cerca', 'normal', 'lejos']) {
-    const b = document.createElement('button'); b.type = 'button'; b.textContent = m[0].toUpperCase() + m.slice(1);
-    if (m === distMode) b.className = 'sel';
-    b.onclick = () => { distMode = m; try { localStorage.setItem('cls_dist', m); } catch (e) {} drawAuto(); };
-    bar.appendChild(b);
-  }
+  bar.insertAdjacentHTML('beforeend', auto ? '<span>Junta el tracking y el nombre poco a poco y abre solo el peso.</span>' : '<span>Junta los datos; toca Escanear cuando quieras.</span>');
 }
 // sonido corto (en iPhone no hay vibración); el audio se activa con el primer toque en la pantalla
 let actx = null;
@@ -240,9 +365,10 @@ async function startCam() {
     st('Preparando el lector de texto…');
     worker = await Tesseract.createWorker('eng');
     try { await worker.setParameters({ preserve_interword_spaces: '1' }); } catch (e) {}
-    st(auto ? 'Listo. Acerca el teléfono a la etiqueta (no hace falta centrarla): cuando lea el tracking, escanea sola.' : 'Listo. Acerca el teléfono a la etiqueta; cuando salga en verde toca Escanear.', 'good');
+    st('Listo. Pasa la cámara por el código de barras y luego acércala al nombre; va juntando los datos poco a poco.', 'good');
   }
-  if (!looping) { looping = true; liveLoop(); }
+  try { if (localStorage.getItem('cls_torch') === '1' && !torchOn) setTorch(true); } catch (e) {}
+  if (!looping) { looping = true; liveLoop(); ocrLoop(); }
 }
 
 // Copia el cuadro de la cámara a un canvas (achicado a maxSide si hace falta)
@@ -320,43 +446,40 @@ function recentCodes(win) {
   return [...seen.entries()].filter(([, t]) => now - t <= (win || 8000)).map(([c]) => c);
 }
 
-// Lee códigos sin parar mientras apuntas, y avisa cuando ya tiene el tracking
+// Lee códigos sin parar mientras apuntas y va juntando el tracking; el nombre lo junta ocrLoop()
 async function liveLoop() {
   const v = $('v');
   if (!paused && v.videoWidth && window.ZXingWASM) {
     const codes = await decode(grab(1600), false);
-    const geom = lastGeom;
     if (paused) { setTimeout(liveLoop, 200); return; }
     const now = Date.now();
-    if (geom) { goodGeom = geom; goodGeomAt = now; }
+    if (lastOrient !== null) { liveOrient = lastOrient; liveOrientAt = now; }
     for (const c of codes) seen.set(c, now);
-    const r = CLS.parseLabel(recentCodes(auto ? 3000 : 8000), '');
-    const live = $('live'), frame = document.querySelector('.cam .frame');
-    const setLive = (t, cls) => { live.textContent = t; live.className = 'live' + (cls ? ' ' + cls : ''); live.style.background = ''; frame.classList.toggle('ok', cls === 'ok'); };
-    const good = r.supplier && r.tracking && !r.notes.some(n => /tracking|Waybill|transportista/i.test(n));
-    if (!good) {
-      holdSince = 0;
-      setLive(seen.size ? 'Leí ' + seen.size + ' código(s), sigue apuntando…' : 'Buscando código de barras…');
-    } else if (!auto) {
-      if (!live.classList.contains('ok') && navigator.vibrate) navigator.vibrate(60);
-      setLive('✓ ' + r.supplier + ' · ' + r.tracking, 'ok');
-    } else if (r.tracking === lastAutoTrk && now - lastAutoAt < 30000) {
-      // este paquete ya se escaneó: no repetir mientras siga frente a la cámara
-      lastAutoAt = now; holdSince = 0;
-      seen.clear(); for (const c of codes) seen.set(c, now);
-      setLive('Ya escaneado · pon el siguiente paquete');
-    } else if ((g => g && g.frac < DIST[distMode])(geom || (now - goodGeomAt < 1500 ? goodGeom : null))) {
-      // solo se pide acercarse si el código se ve claramente pequeño; ya no importa si está centrado o en el borde
-      holdSince = 0; setLive('Acércate un poco más…', 'hint');
-    } else {
-      if (holdTrk !== r.tracking || !holdSince) { holdTrk = r.tracking; holdSince = now; }
-      const p = Math.min(1, (now - holdSince) / HOLD_MS);
-      setLive('✓ ' + r.supplier + ' · ' + r.tracking + (p < 1 ? ' · quieto…' : ''), 'ok');
-      live.style.background = `linear-gradient(90deg, rgba(47,191,113,.95) ${p * 100}%, rgba(47,191,113,.55) ${p * 100}%)`;
-      if (p >= 1) {
-        lastAutoTrk = r.tracking; lastAutoAt = now; holdSince = 0;
-        beep(); autoShot = true; $('shot').onclick();
+    if (codes.length) {
+      const r1 = CLS.parseLabel(codes, accText());
+      if (r1.tracking && lastAutoTrk && r1.tracking === lastAutoTrk && now - lastAutoAt < 30000) {
+        // el paquete que ya se envió sigue frente a la cámara: no mezclarlo con el siguiente
+        lastAutoAt = now;
+        if (acc.trk || acc.name) accReset();
+        for (const c of codes) seen.set(c, now);
+      } else {
+        if (acc.trk && r1.tracking === acc.trk.tracking) acc.trkSeenAt = now;
+        // otro paquete distinto: empezar de nuevo
+        if (acc.trk && trkGood(r1) && r1.tracking !== acc.trk.tracking && !acc.codes.has(r1.tracking) && now - acc.trkSeenAt > 1500) accReset();
+        for (const c of codes) acc.codes.add(c);
+        acc.lastAct = now;
+        const rT = CLS.parseLabel([...acc.codes], accText());
+        if (trkGood(rT) && (!acc.trk || rT.tracking !== acc.trk.tracking || rT.supplier !== acc.trk.supplier)) lockTrk(rT);
       }
+    }
+    // nada nuevo en 12 s: se borra lo juntado
+    if ((acc.trk || acc.name || acc.codes.size) && now - acc.lastAct > 12000) accReset();
+    drawLive();
+    if (acc.trk && acc.nameOk) {
+      if (auto) { finishFromAcc(); setTimeout(liveLoop, 200); return; }
+    } else if (auto && acc.trk && now - acc.trkAt > NAME_WAIT) {
+      // el nombre no salió claro: foto completa como antes (también usa lo ya juntado)
+      autoShot = true; $('shot').onclick();
     }
   }
   setTimeout(liveLoop, 200);
@@ -520,14 +643,17 @@ $('shot').onclick = async () => {
   const c = grab(4000);
   st('Leyendo códigos de barras…');
   const win = autoShot ? 3000 : 8000; autoShot = false;
-  const codes = [...new Set([...recentCodes(win), ...(await decode(c, true))])];
+  const codes = [...new Set([...recentCodes(win), ...acc.codes, ...(await decode(c, true))])];
+  if (id !== scanId) return;
+  ocrGen++;
+  while (ocrBusy) await new Promise(ok => setTimeout(ok, 60));
   if (id !== scanId) return;
   // Enderezar la foto según el código de barras (sirve con el teléfono girado o en diagonal)
   let turn = lastOrient ? -lastOrient : 0;
   let upright = rotate(c, turn);
   const ocr = worker.recognize(prepForOCR(upright), { rotateAuto: true }).then(r => r.data.text).catch(() => '');
   // mostrar ya el tracking; el nombre llega después
-  fill(CLS.parseLabel(codes, ''));
+  fill(acc.trk ? accResult() : CLS.parseLabel(codes, accText()));
   // no volver a escanear solo este mismo paquete mientras siga frente a la cámara
   if (last.tracking) { lastAutoTrk = last.tracking; lastAutoAt = Date.now(); }
   $('nm').value = ''; $('nm').placeholder = 'Leyendo nombre…'; $('wt').value = '';
@@ -579,6 +705,12 @@ $('shot').onclick = async () => {
       r = pick;
     }
   }
+  // juntar con lo captado poco a poco: el tracking y el nombre que se leyeron mejor
+  if (acc.trk && !trkGood(r)) r = merge(acc.trk, r);
+  if (acc.name) {
+    const an = CLS.parseLabel(codes, acc.nameText, { known, groups: kGroups });
+    if (an.nameScore > r.nameScore || (acc.nameOk && !r.knownHit && an.nameScore >= r.nameScore)) r = merge(r, an);
+  }
   const typed = $('nm').value.trim();
   const trkEdited = $('trk').value !== last.tracking;
   const trkNow = $('trk').value;
@@ -589,9 +721,11 @@ $('shot').onclick = async () => {
   if (last.tracking && !padDismissed) padShow(); else padSync();
   st(last.needsReview ? 'Revisa los datos y escribe el peso.' : 'Todo leído. Escribe el peso y toca Enviar.', last.needsReview ? 'warn' : 'good');
 };
-function resetScan() { padHide(); scanId++; seen.clear(); paused = false; holdSince = 0; $('live').textContent = 'Buscando código de barras…'; $('live').className = 'live'; $('live').style.background = ''; document.querySelector('.cam .frame').classList.remove('ok'); }
+function resetScan() { padHide(); scanId++; accReset(); paused = false; $('live').textContent = 'Buscando código de barras…'; $('live').className = 'live'; $('live').style.background = ''; document.querySelector('.cam .frame').classList.remove('ok'); }
 // Repetir: deja volver a escanear el mismo paquete
-$('again').onclick = () => { $('res').classList.add('hidden'); lastAutoTrk = ''; resetScan(); st(auto ? 'Apunta a la etiqueta; escanea sola.' : 'Apunta y toca Escanear.'); };
+$('again').onclick = () => { $('res').classList.add('hidden'); lastAutoTrk = ''; resetScan(); st('Pasa la cámara por el tracking y el nombre.'); };
+$('live').onclick = () => { if (paused) return; accReset(); drawLive(); st('Borrado. Empieza otra vez con el paquete.'); };
+$('torch').onclick = () => setTorch(!torchOn);
 
 $('send').onclick = async () => {
   const sel = $('sup');
