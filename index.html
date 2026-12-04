@@ -61,6 +61,18 @@ body.padOpen{padding-bottom:440px}
 .scaleTest{position:absolute;right:8%;top:54%;height:40px;border-radius:6px;background:#000;border:1px solid rgba(255,255,255,.4);pointer-events:none}
 .padRound{font-size:15px;text-align:center;color:var(--acc);font-weight:700;min-height:0}
 .grpNeed{outline:3px solid var(--acc);border-radius:10px;padding:4px}
+/* voz: dimensiones y descripción (en inglés) */
+.voiceUi{position:absolute;inset:0;background:rgba(0,0,0,.72);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:14px;text-align:center}
+.voiceBig{font-size:40px;font-weight:900;letter-spacing:1px;color:#5ec8ff;text-shadow:0 2px 8px #000}
+.voiceBig.ok{color:var(--ok)}
+.voiceSub{font-size:15px;color:#fff;margin-top:6px}
+.voiceTxt{margin-top:14px;font-size:24px;font-weight:700;min-height:34px;color:#ffd23f;word-break:break-word}
+.voiceMic{font-size:46px;margin-top:8px;animation:pulse 1.2s infinite}
+@keyframes pulse{50%{opacity:.35}}
+.voiceUi .row{width:100%;margin-top:12px}
+.voiceUi button{min-height:42px;padding:8px;margin:0;font-size:14px;background:rgba(255,255,255,.14)}
+.dims{display:flex;gap:6px}.dims input{text-align:center}
+.voiceUi.hidden{display:none}
 </style>
 </head>
 <body>
@@ -74,7 +86,7 @@ body.padOpen{padding-bottom:440px}
 </div>
 
 <div id="app" class="hidden">
-  <div class="cam"><video id="v" playsinline muted autoplay></video><div class="frame"></div><button type="button" class="torch" id="torch" title="Linterna">🔦</button><div class="live" id="live">Buscando código de barras…</div><div id="scaleUi" class="hidden"><div class="scaleBanner" id="scaleBanner">⚖️ PESO<small>Apunta la cámara al número de la báscula</small></div><div class="scaleBox" id="scaleBox"></div><button type="button" class="scaleManual" id="scaleManual">⌨️ Escribir a mano</button><canvas class="scaleTest" id="scaleTest"></canvas></div></div>
+  <div class="cam"><video id="v" playsinline muted autoplay></video><div class="frame"></div><button type="button" class="torch" id="torch" title="Linterna">🔦</button><div class="live" id="live">Buscando código de barras…</div><div id="scaleUi" class="hidden"><div class="scaleBanner" id="scaleBanner">⚖️ PESO<small>Apunta la cámara al número de la báscula</small></div><div class="scaleBox" id="scaleBox"></div><button type="button" class="scaleManual" id="scaleManual">⌨️ Escribir a mano</button><canvas class="scaleTest" id="scaleTest"></canvas></div><div id="voiceUi" class="voiceUi hidden"><div class="voiceBig" id="voiceBig">🎤</div><div class="voiceSub" id="voiceSub"></div><div class="voiceMic" id="voiceMic">🎙️</div><div class="voiceTxt" id="voiceTxt"></div><div class="row"><button type="button" id="voiceTap">🎤 Volver a escuchar</button><button type="button" id="voiceType">⌨️ Escribir a mano</button></div></div></div>
   <button class="main" id="shot">Escanear etiqueta</button>
   <div class="autobar" id="autobar"></div>
   <div class="status" id="st"></div>
@@ -97,6 +109,14 @@ body.padOpen{padding-bottom:440px}
       <button type="button" id="fisToggle" style="width:auto;min-height:36px;padding:6px 10px;margin-top:6px;font-size:13px">No es FIS ni FT</button>
     </div>
     <button type="button" id="fisOn" style="width:auto;min-height:36px;padding:6px 10px;margin-top:8px;font-size:13px">Es FIS o FT (escribir descripción)</button>
+    <div id="dimBox" class="hidden">
+      <label>Dimensiones (Ocean)</label>
+      <div class="dims"><input id="d1" inputmode="decimal" placeholder="Largo"><input id="d2" inputmode="decimal" placeholder="Ancho"><input id="d3" inputmode="decimal" placeholder="Alto"></div>
+    </div>
+    <div id="vdescBox" class="hidden">
+      <label for="vdesc">Descripción (dictada en inglés)</label>
+      <input id="vdesc" placeholder="Ej: Furniture">
+    </div>
     <label for="wt">Peso (lbs)</label>
     <input id="wt" inputmode="decimal" placeholder="Ej: 2.5">
     <div id="wtRound" class="status warn"></div>
@@ -138,6 +158,7 @@ body.padOpen{padding-bottom:440px}
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script src="parser.js?v=poco1"></script>
 <script src="bascula.js?v=b2"></script>
+<script src="voz.js?v=v2"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -168,6 +189,8 @@ let paused = false, looping = false;
 // Cuando el tracking se lee bien, la etiqueta está a buena distancia y el teléfono quieto ~0.7 s,
 // la app escanea sola (igual que tocar "Escanear etiqueta").
 let auto = true; try { auto = localStorage.getItem('cls_auto') !== '0'; } catch (e) {}
+// Aéreo (normal) u Ocean. La voz en Aéreo empieza APAGADA cada vez que se abre la app (no se guarda).
+let mode = 'air', voiceOn = false, voiceStage = '', labelText = '';
 let lastGeom = null, lastAutoTrk = '', lastAutoAt = 0, autoShot = false;
 // Si ya tiene el tracking pero el nombre no sale claro en este tiempo, toma una foto completa como antes
 const NAME_WAIT = 8000;
@@ -278,6 +301,7 @@ function finishFromAcc() {
   const r = accResult();
   paused = true; scanId++; padDismissed = false;
   group = ''; fis = false; $('fdesc').value = ''; $('wt').value = ''; $('nm').placeholder = '';
+  clearVoiceFields(); labelText = accText();
   fill(r);
   if (last.tracking) { lastAutoTrk = last.tracking; lastAutoAt = Date.now(); }
   $('notes').textContent = last.notes.join(' · ');
@@ -285,7 +309,7 @@ function finishFromAcc() {
   beep();
   nameReady = true;
   if (last.tracking) weightStep();
-  st(last.needsReview ? 'Revisa los datos y escribe el peso.' : 'Todo leído. Escribe el peso y toca Enviar.', last.needsReview ? 'warn' : 'good');
+  if (!voiceStage && !flowVoice()) st(last.needsReview ? 'Revisa los datos y escribe el peso.' : 'Todo leído. Escribe el peso y toca Enviar.', last.needsReview ? 'warn' : 'good');
 }
 // ===== Linterna (flash) =====
 let torchOn = false;
@@ -306,6 +330,22 @@ async function setTorch(on) {
 }
 function drawAuto() {
   const bar = $('autobar'); bar.innerHTML = '';
+  for (const [m, t] of [['air', '✈️ Aéreo'], ['ocean', '🚢 Ocean']]) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = t; if (mode === m) b.className = 'sel';
+    b.onclick = () => { if (mode === m) return; mode = m; if (m === 'ocean' && !voiceOn) warmMic(); drawAuto(); };
+    bar.appendChild(b);
+  }
+  if (mode === 'air') {
+    const vb = document.createElement('button'); vb.type = 'button';
+    vb.textContent = voiceOn ? '🎤 Voz: SÍ' : '🎤 Voz: NO'; if (voiceOn) vb.className = 'sel';
+    vb.onclick = () => { voiceOn = !voiceOn; if (voiceOn) warmMic(); else if (voiceStage) voiceEnd(); drawAuto(); };
+    bar.appendChild(vb);
+  }
+  bar.insertAdjacentHTML('beforeend', mode === 'ocean'
+    ? '<span>Ocean: etiqueta → di las 3 dimensiones → peso (del label o báscula) → di la descripción en inglés y "SUBMIT".</span>'
+    : voiceOn ? '<span>Voz: etiqueta → peso con la cámara → di la descripción en inglés y termina con "SUBMIT".</span>' : '');
+  bar.appendChild(document.createElement('br'));
+  drawModeFields();
   const t = document.createElement('button'); t.type = 'button';
   t.textContent = auto ? '⚡ Automático: SÍ' : 'Automático: NO'; if (auto) t.className = 'sel';
   t.onclick = () => { auto = !auto; try { localStorage.setItem('cls_auto', auto ? '1' : '0'); } catch (e) {} if (acc.trk) acc.trkAt = Date.now(); drawAuto(); };
@@ -663,7 +703,11 @@ for (const k of ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫']) 
 $('wt').addEventListener('input', padSync);
 $('nm').addEventListener('input', padSync);
 $('trk').addEventListener('input', padSync);
-$('padSend').onclick = () => $('send').onclick();
+// con voz: después del peso escrito a mano, sigue la descripción dictada
+$('padSend').onclick = () => {
+  if (flowVoice() && !$('vdesc').value.trim() && /^\d/.test($('wt').value)) { padHide(); descStep(); return; }
+  $('send').onclick();
+};
 $('padAgain').onclick = () => $('again').onclick();
 $('padEdit').onclick = () => { padDismissed = true; padHide(); $('res').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
 // si tocas algún campo para escribir con el teclado del iPhone, se quita el teclado de números
@@ -726,7 +770,8 @@ function fill(r, keepName) {
 $('shot').onclick = async () => {
   const v = $('v'); if (!v.videoWidth) return;
   const id = ++scanId;
-  paused = true; padDismissed = false; padHide(); scaleStop(); nameReady = false;
+  paused = true; padDismissed = false; padHide(); scaleStop(); voiceEnd(); nameReady = false;
+  clearVoiceFields(); labelText = accText();
   $('res').classList.add('hidden');
   const c = grab(4000);
   st('Leyendo códigos de barras…');
@@ -768,6 +813,7 @@ $('shot').onclick = async () => {
     }
     text = best.text; upright = best.img;
   }
+  labelText = text + '\n' + accText();
   let r = CLS.parseLabel(codes, text, { known, groups: kGroups });
   // Si el nombre no salió claro, segunda lectura: foto en blanco y negro, más grande,
   // y en modo "texto suelto" (mejor para etiquetas con letras regadas)
@@ -781,6 +827,7 @@ $('shot').onclick = async () => {
     try { await worker.setParameters({ tessedit_pageseg_mode: '3' }); } catch (e) {}
     if (id !== scanId) return;
     if (text2) {
+      labelText += '\n' + text2;
       const r2 = CLS.parseLabel(codes, text2, { known, groups: kGroups });
       const both = CLS.parseLabel(codes, text + '\n' + text2, { known, groups: kGroups });
       const pick = [r, r2, both].sort((a, b) => b.nameScore - a.nameScore)[0];
@@ -808,10 +855,11 @@ $('shot').onclick = async () => {
   $('notes').textContent = last.notes.join(' · ');
   nameReady = true;
   if (scaleActive) { padSync(); scaleMaybeSend(); }
+  else if (voiceStage) padSync();
   else if (last.tracking && !padDismissed) padShow(); else padSync();
-  if (!scaleActive) st(last.needsReview ? 'Revisa los datos y escribe el peso.' : 'Todo leído. Escribe el peso y toca Enviar.', last.needsReview ? 'warn' : 'good');
+  if (!scaleActive && !voiceStage) st(last.needsReview ? 'Revisa los datos y escribe el peso.' : 'Todo leído. Escribe el peso y toca Enviar.', last.needsReview ? 'warn' : 'good');
 };
-function resetScan() { padHide(); scaleStop(); scanId++; accReset(); paused = false; $('live').textContent = 'Buscando código de barras…'; $('live').className = 'live'; $('live').style.background = ''; document.querySelector('.cam .frame').classList.remove('ok'); }
+function resetScan() { padHide(); scaleStop(); voiceEnd(); clearVoiceFields(); scanId++; accReset(); paused = false; $('live').textContent = 'Buscando código de barras…'; $('live').className = 'live'; $('live').style.background = ''; document.querySelector('.cam .frame').classList.remove('ok'); }
 // Repetir: deja volver a escanear el mismo paquete
 $('again').onclick = () => { $('res').classList.add('hidden'); lastAutoTrk = ''; resetScan(); st('Pasa la cámara por el tracking y el nombre.'); };
 $('live').onclick = () => { if (paused) return; accReset(); drawLive(); st('Borrado. Empieza otra vez con el paquete.'); };
@@ -820,12 +868,17 @@ $('torch').onclick = () => setTorch(!torchOn);
 $('send').onclick = async () => {
   const sel = $('sup');
   const { search, isMS, g } = resolveGroup();
+  const vd = flowVoice() ? $('vdesc').value.trim() : '';
+  if (fis && vd && !$('fdesc').value.trim()) $('fdesc').value = vd;
   const fisDesc = $('fdesc').value.trim();
+  const dims = [$('d1').value, $('d2').value, $('d3').value].map(x => x.trim().replace(',', '.'));
+  if (mode === 'ocean' && !dims.every(x => /^\d+(\.\d+)?$/.test(x) && parseFloat(x) > 0)) { st('Ocean: faltan las 3 dimensiones.', 'err'); $('dimBox').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
   if (fis && !fisDesc) { st('Paquete FIS / FT: escribe la descripción antes de enviar.', 'err'); $('fdesc').focus(); return; }
-  const description = fis ? fisDesc : g === 'PBM' ? 'General Cargo' : ['DSR', 'GEO', 'JALEX'].includes(g) ? 'Personal Effects' : '';
+  const description = fis ? fisDesc : vd ? vd : g === 'PBM' ? 'General Cargo' : ['DSR', 'GEO', 'JALEX'].includes(g) ? 'Personal Effects' : '';
   const msg = { v: 1, at: Date.now(), supplierId: sel.value, supplier: sel.options[sel.selectedIndex].text,
     tracking: $('trk').value.trim(), search, fullName: last ? (CLS.stripGroups || (x => x))(last.name) : '', pickOnPC: !!(last && last.nameUnsure), group: g,
-    description, fis, cands: last ? [last.search, ...(last.nameOptions || [])].filter(Boolean).slice(0, 6) : [], msGroup: isMS, fallbackClient: last ? (last.fallbackClient || '') : '', weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [] };
+    description, fis, cands: last ? [last.search, ...(last.nameOptions || [])].filter(Boolean).slice(0, 6) : [], msGroup: isMS, fallbackClient: last ? (last.fallbackClient || '') : '', weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [],
+    mode, dims: mode === 'ocean' ? dims : [], voiceDesc: vd };
   if (!msg.supplierId || !msg.tracking || !msg.search) { st('Falta el supplier, el tracking o el cliente.', 'err'); return; }
   // Nunca se envía un paquete sin descripción
   // Sin grupo se envía igual: la PC lo pone según el cliente, y si no lo sabe no publica
@@ -840,7 +893,7 @@ $('send').onclick = async () => {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     learnName(msg.search);
     lastAutoAt = Date.now();
-    st((noGroup ? 'Enviado ✓ (sin grupo: la PC lo pone según el cliente)' : 'Enviado a la PC ✓') + ' · ' + msg.weight + ' lbs' + (msg.weight !== msg.weightRaw ? ' (báscula ' + msg.weightRaw + ')' : ''), 'good'); $('res').classList.add('hidden'); resetScan();
+    st((mode === 'ocean' ? '🚢 Ocean · ' + dims.join('×') + ' · ' : '') + (vd ? vd + ' · ' : '') + (noGroup ? 'Enviado ✓ (sin grupo: la PC lo pone según el cliente)' : 'Enviado a la PC ✓') + ' · ' + msg.weight + ' lbs' + (msg.weight !== msg.weightRaw ? ' (báscula ' + msg.weightRaw + ')' : ''), 'good'); $('res').classList.add('hidden'); resetScan();
   } catch (e) { st('No se pudo enviar: ' + e.message, 'err'); }
   $('send').disabled = false;
 };
@@ -880,8 +933,12 @@ function showRound() {
 // el número con una sola lectura, lo pone y envía solo.
 // Si falta el grupo, el nombre no está claro, es FIS/FT, etc., no envía solo: te deja revisar y tocar Enviar.
 let scaleOn = false; try { scaleOn = localStorage.getItem('cls_scale') === '1'; } catch (e) {}
-let scaleActive = false, scaleLooping = false, scaleLocked = '', scaleTimer = null, nameReady = true;
-function weightStep() { if (scaleOn) scaleStart(); else padShow(); }
+let scaleActive = false, scaleLooping = false, scaleLocked = '', scaleTimer = null, nameReady = true, scaleNext = null;
+// Después de la etiqueta: Ocean → dimensiones por voz; Aéreo con voz → peso con la cámara; si no, como antes
+function weightStep() {
+  if (mode === 'ocean') return dimsStep();
+  if (scaleOn || flowVoice()) scaleStart(); else padShow();
+}
 function scaleBanner(big, small, ok) {
   $('scaleBanner').innerHTML = esc(big) + '<small>' + esc(small) + '</small>';
   $('scaleBanner').classList.toggle('ok', !!ok);
@@ -897,12 +954,21 @@ function scaleStart() {
   scaleLive('Buscando el número de la báscula…', 'hint');
   window.scrollTo({ top: 0, behavior: 'smooth' });
   if (!scaleLooping) scaleLoop();
+  // con voz: lo pide en voz alta y también se puede decir el peso en inglés ("twelve point five")
+  if (flowVoice()) {
+    scaleBanner('⚖️ PESO', 'Apunta a la báscula o di el peso en inglés');
+    CLSVoice.say('Peso', () => {
+      if (!scaleActive || scaleLocked) return;
+      CLSVoice.listen((t, fin) => { if (!fin || !scaleActive || scaleLocked) return; const w = CLSVoice.weightIn(t); if (w) { CLSVoice.stop(); scaleLock(w); } }, () => {});
+    });
+  }
 }
 function scaleStop() {
+  if (scaleActive && !voiceStage) CLSVoice.stop();
   scaleActive = false; cancelAutoSend();
   $('scaleUi').classList.add('hidden'); $('scaleBox').classList.remove('ok');
 }
-function cancelAutoSend() { if (scaleTimer) { clearTimeout(scaleTimer); scaleTimer = null; } }
+function cancelAutoSend() { if (scaleTimer) { clearTimeout(scaleTimer); scaleTimer = null; } if (scaleNext) { clearTimeout(scaleNext); scaleNext = null; } }
 // Recorta de la cámara lo que está dentro del recuadro amarillo
 function scaleCrop() {
   const v = $('v'), cr = v.parentElement.getBoundingClientRect(), br = $('scaleBox').getBoundingClientRect();
@@ -966,6 +1032,14 @@ function scaleMaybeSend() {
   if (!scaleActive || !scaleLocked) return;
   const g = resolveGroup().g, out = weightFor(scaleLocked, g);
   const shown = out !== scaleLocked ? `${scaleLocked} → ${out} lbs` : `${scaleLocked} lbs`;
+  if (flowVoice()) {
+    // con voz no se envía aquí: después del peso viene la descripción dictada (termina con SUBMIT)
+    if (scaleNext) return;
+    scaleBanner('✓ ' + shown, 'Ahora la descripción…', true); scaleLive('Peso leído ✓', 'ok');
+    CLSVoice.stop();
+    scaleNext = setTimeout(() => { scaleNext = null; if (scaleActive) { scaleStop(); descStep(); } }, 900);
+    return;
+  }
   if (!nameReady) { scaleBanner('✓ ' + shown, 'Leyendo el nombre…', true); scaleLive('Peso leído. Esperando el nombre del cliente…', 'ok'); return; }
   const why = autoBlock();
   if (why) {
@@ -994,6 +1068,133 @@ document.querySelector('.cam').addEventListener('click', () => {
 }, true);
 $('res').addEventListener('click', () => { if (scaleTimer) { scaleStop(); st('Envío cancelado. Revisa los datos y toca Enviar.', 'warn'); } }, true);
 $('scaleManual').onclick = e => { e.stopPropagation(); scaleStop(); padShow(); };
+
+// ===== Aéreo / Ocean y voz en inglés =====
+// Aéreo: igual que antes. La voz viene APAGADA cada vez que se abre la app; se prende con el botón "🎤 Voz".
+//   Con voz: etiqueta → peso con la cámara (o dicho) → descripción dictada en inglés → "SUBMIT" envía.
+// Ocean: la voz siempre prendida. Etiqueta → 3 dimensiones dichas en inglés → "DIMENSIONES HECHO" →
+//   peso del label (si no se lee, báscula/voz) → descripción dictada → "SUBMIT" envía.
+// "CLEAR" borra lo dictado y se vuelve a decir.
+function flowVoice() { return mode === 'ocean' || voiceOn; }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function clearVoiceFields() { $('d1').value = $('d2').value = $('d3').value = ''; $('vdesc').value = ''; }
+function drawModeFields() {
+  $('dimBox').classList.toggle('hidden', mode !== 'ocean');
+  $('vdescBox').classList.toggle('hidden', !flowVoice());
+}
+function voiceShow(big, sub, ok) {
+  $('voiceUi').classList.remove('hidden');
+  $('voiceBig').textContent = big; $('voiceBig').classList.toggle('ok', !!ok);
+  $('voiceSub').textContent = sub || '';
+  $('voiceMic').textContent = ok ? '' : '🎙️';
+  $('voiceTxt').textContent = '';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+function voiceHide() { $('voiceUi').classList.add('hidden'); }
+let dimT = null;
+function voiceEnd() { voiceStage = ''; clearTimeout(dimT); CLSVoice.stop(); voiceHide(); }
+function micError(e) {
+  $('voiceMic').textContent = '🔇';
+  $('voiceSub').textContent = e === 'unsupported'
+    ? 'Este navegador no tiene reconocimiento de voz. Usa Safari (iPhone) o Chrome (Android), o escribe a mano.'
+    : 'El micrófono no tiene permiso. Toca "Volver a escuchar" y acepta el micrófono (iPhone: Ajustes › Safari › Micrófono › Permitir).';
+}
+// --- Paso: dimensiones (Ocean) ---
+function dimsStep() {
+  voiceStage = 'dims'; padHide(); scaleStop();
+  $('d1').value = $('d2').value = $('d3').value = '';
+  voiceShow('📏 DIMENSIONES', 'Di los 3 números en inglés. Ej: "16 by 40 by 56"');
+  CLSVoice.say('Dimensiones', () => { if (voiceStage === 'dims') dimsListen(); });
+}
+function dimsListen() {
+  $('voiceMic').textContent = '🎙️';
+  CLSVoice.listen((txt, fin) => {
+    if (voiceStage !== 'dims') return;
+    if (CLSVoice.CLEAR.test(txt)) { clearTimeout(dimT); CLSVoice.clearSaid(); $('voiceTxt').textContent = ''; return; }
+    $('voiceTxt').textContent = txt;
+    const d = CLSVoice.dimsIn(txt);
+    clearTimeout(dimT);
+    if (d) dimT = setTimeout(() => { if (voiceStage === 'dims') dimsDone(d); }, fin ? 200 : 1000);
+    else if (fin && CLSVoice.numbersIn(txt).length > 3) { CLSVoice.clearSaid(); $('voiceSub').textContent = 'Escuché más de 3 números. Dilos otra vez: "16 by 40 by 56"'; }
+  }, micError);
+}
+function dimsDone(d) {
+  voiceStage = 'wait'; CLSVoice.stop();
+  [$('d1').value, $('d2').value, $('d3').value] = d;
+  voiceShow('✓ DIMENSIONES HECHO', d.join(' × '), true);
+  beep();
+  setTimeout(oceanWeight, 1300);
+}
+// --- Paso: peso en Ocean (del label; si no, báscula o dicho) ---
+async function oceanWeight() {
+  if (voiceStage !== 'wait') return;
+  for (let i = 0; i < 40 && !nameReady && voiceStage === 'wait'; i++) { $('voiceSub').textContent = 'Leyendo la etiqueta…'; await sleep(250); }
+  if (voiceStage !== 'wait') return;
+  const w = CLSVoice.weightFromLabel(labelText);
+  if (w) {
+    $('wt').value = w; padSync();
+    voiceShow('✓ PESO DEL LABEL', w + ' lbs', true); beep();
+    setTimeout(() => { if (voiceStage === 'wait') descStep(); }, 1300);
+  } else { voiceStage = ''; voiceHide(); scaleStart(); }
+}
+// --- Paso: descripción dictada + SUBMIT ---
+function descStep() {
+  voiceStage = 'desc'; padHide(); if (scaleActive) scaleStop();
+  $('vdescBox').classList.remove('hidden'); $('vdesc').value = '';
+  voiceShow('🎤 DESCRIPCIÓN', 'Dila en inglés y termina con "SUBMIT". "CLEAR" borra.');
+  CLSVoice.say('Descripción', () => { if (voiceStage === 'desc') descListen(); });
+}
+function descListen() {
+  $('voiceMic').textContent = '🎙️';
+  CLSVoice.listen((txt, fin) => {
+    if (voiceStage !== 'desc') return;
+    if (CLSVoice.CLEAR.test(txt)) { CLSVoice.clearSaid(); $('voiceTxt').textContent = ''; $('vdesc').value = ''; return; }
+    const d = CLSVoice.cleanDesc(txt);
+    $('voiceTxt').textContent = d; $('vdesc').value = d;
+    if (CLSVoice.SUBMIT.test(txt)) {
+      if (!d) { CLSVoice.clearSaid(); $('voiceSub').textContent = 'No escuché la descripción. Dila otra vez y termina con "SUBMIT".'; return; }
+      voiceSubmit(d);
+    }
+  }, micError);
+}
+// Qué falta para enviar con SUBMIT ('' = nada). El grupo no hace falta: la descripción ya está dictada.
+function voiceBlock() {
+  if (!$('sup').value || !$('trk').value.trim()) return 'Revisa el supplier y el tracking';
+  if (last && last.notes && last.notes.some(isTrkNote)) return 'Revisa el tracking';
+  if (!$('nm').value.trim()) return 'Falta el nombre del cliente';
+  if (last && last.nameUnsure) return 'Confirma el nombre del cliente';
+  if (!/^\d+([.,]\d+)?$/.test($('wt').value.trim())) return 'Falta el peso';
+  return '';
+}
+async function voiceSubmit(d) {
+  voiceStage = 'wait'; CLSVoice.stop();
+  $('vdesc').value = d; if (fis) $('fdesc').value = d;
+  voiceShow('✓ ' + d, 'SUBMIT · enviando a la PC…', true); beep();
+  for (let i = 0; i < 40 && !nameReady && voiceStage === 'wait'; i++) await sleep(250);
+  if (voiceStage !== 'wait') return;
+  const why = voiceBlock();
+  if (why) { voiceEnd(); st(why + ' y toca Enviar.', 'warn'); $('res').scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+  await $('send').onclick();
+  if (!$('res').classList.contains('hidden')) voiceEnd(); // no se pudo enviar: queda la tarjeta para revisar
+}
+$('voiceTap').onclick = e => {
+  e.stopPropagation();
+  if (voiceStage === 'dims') dimsListen(); else if (voiceStage === 'desc') descListen();
+};
+$('voiceType').onclick = e => {
+  e.stopPropagation();
+  const was = voiceStage; voiceEnd();
+  $('res').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (was === 'dims') { $('d1').focus(); st('Escribe las dimensiones, el peso y la descripción, y toca Enviar.', 'warn'); }
+  else { $('vdesc').focus(); st('Escribe la descripción y toca Enviar.', 'warn'); }
+};
+// pedir permiso del micrófono al prender la voz (el iPhone lo pide una vez)
+function warmMic() { const id = CLSVoice.listen(() => {}, () => {}); if (id) setTimeout(() => CLSVoice.stop(id), 1200); }
+// en iPhone la voz que habla solo funciona después de un toque: se "despierta" con el primero
+document.addEventListener('touchend', function wake() {
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) {}
+  document.removeEventListener('touchend', wake);
+}, { passive: true });
 
 drawAuto();
 show();

@@ -465,7 +465,10 @@ async function fill(tab, scan, chosen) {
   const group = forced || listG || groupOf(cust && cust.name) || groupOf(scanText(scan));
   // FIS (Fernandes Industrial Services, de PBM): la descripción la escribe el que escanea; sin ella no se publica
   const fisPkg = !!(scan.fis || scan.listFis || (cust && /(^|\s)(F[I1]S|FT)(\s|$)/i.test(cust.name || '')));
-  const desc = fisPkg ? String((scan.fis && scan.description) || '').trim() : (DESC[group] || '');
+  // Descripción dictada por voz en el teléfono (en inglés): tiene prioridad; si no, la del grupo
+  const voiceDesc = String(scan.voiceDesc || '').trim();
+  const desc = fisPkg ? String(voiceDesc || (scan.fis && scan.description) || '').trim() : (voiceDesc || DESC[group] || '');
+  const descFallback = fisPkg ? '' : (DESC[group] || '');
   // No sé el grupo de este cliente: preguntar aquí y aprenderlo para la próxima
   if (cust && !fisPkg && !desc && !scan.skipAsk) return askGroup(tab, scan, cust, ckey);
   // Peso: PBM y JALEX se suben a la libra entera (10.25 → 11); DSR y GEO quedan igual que en la báscula.
@@ -479,8 +482,8 @@ async function fill(tab, scan, chosen) {
 
   const [{ result: outcome }] = await chrome.scripting.executeScript({
     target: { tabId: tab.id }, world: 'MAIN',
-    args: [cust, scan, desc, fisPkg],
-    func: async (cust, scan, desc, fisPkg) => {
+    args: [cust, scan, desc, fisPkg, descFallback],
+    func: async (cust, scan, desc, fisPkg, descFallback) => {
       const sleep = ms => new Promise(r => setTimeout(r, ms));
       const fire = (el, ...ev) => ev.forEach(n => el.dispatchEvent(new Event(n, { bubbles: true })));
       const $j = window.jQuery;
@@ -507,14 +510,47 @@ async function fill(tab, scan, chosen) {
         // FIS sin descripción: dejar el campo vacío para que no se publique con otra descripción
         if (!desc) { if (fisPkg && de.tagName !== 'SELECT') { de.value = ''; fire(de, 'input', 'change'); } return; }
         if (de.tagName === 'SELECT') {
-          const o = [...de.options].find(o => [o.text, o.value].some(t => t.trim().toLowerCase() === desc.toLowerCase()));
+          // si es una lista y lo dictado no está en ella, se usa la descripción del grupo
+          const find = t0 => [...de.options].find(o => [o.text, o.value].some(t => t.trim().toLowerCase() === String(t0).toLowerCase()));
+          const o = find(desc) || (descFallback ? find(descFallback) : null);
           if (o) de.value = o.value;
         } else de.value = desc;
         fire(de, 'input', 'change'); if ($j) $j(de).trigger('change');
       };
+      const ocean = scan.mode === 'ocean';
+      // Tipo: Air, o Ocean si el teléfono está en modo Ocean
+      const setType = () => {
+        const ty = q('[name="boxes[0][type]"]');
+        if (!ty) return;
+        let v = ocean ? 'ocean' : 'air';
+        if (ty.tagName === 'SELECT') {
+          const o = [...ty.options].find(o => (ocean ? /ocean|sea|mar/i : /air|a[eé]reo/i).test(o.value + ' ' + o.text));
+          if (o) v = o.value;
+        } else if (ty.type === 'radio') {
+          const r = [...document.querySelectorAll('[name="boxes[0][type]"]')].find(r => (ocean ? /ocean|sea/i : /air/i).test(r.value));
+          if (r) { r.checked = true; fire(r, 'input', 'change', 'click'); }
+          return;
+        }
+        ty.value = v; fire(ty, 'input', 'change'); if ($j) $j(ty).trigger('change');
+      };
+      // Dimensiones (solo Ocean): los 3 recuadros de largo, ancho y alto, en el orden dicho
+      const dimEls = () => {
+        const all = [...document.querySelectorAll('input[name^="boxes[0]"]')];
+        const pick = re => all.find(e => re.test(e.name));
+        const l = pick(/\[(length|long|largo|l)\]$/i), w = pick(/\[(width|wide|ancho|w)\]$/i), h = pick(/\[(height|high|alto|h)\]$/i);
+        if (l && w && h) return [l, w, h];
+        const rest = all.filter(e => /length|width|height|dim|largo|ancho|alto/i.test(e.name));
+        return rest.length >= 3 ? rest.slice(0, 3) : null;
+      };
+      const setDims = () => {
+        if (!ocean || !scan.dims || scan.dims.length !== 3) return;
+        const els = dimEls(); if (!els) return;
+        els.forEach((e, i) => { e.value = scan.dims[i]; fire(e, 'input', 'change'); });
+      };
+      const dimsOk = () => { if (!ocean) return true; const els = dimEls(); return !!(els && els.every(e => String(e.value || '').trim())); };
       const setAll = () => {
-        const ty = q('[name="boxes[0][type]"]'); // siempre Air
-        if (ty) { ty.value = 'air'; fire(ty, 'input', 'change'); }
+        setType();
+        setDims();
         const tr = q('[name="boxes[0][tracking]"]');
         if (tr) { tr.value = scan.tracking; fire(tr, 'input', 'change'); }
         setDesc();
@@ -523,12 +559,15 @@ async function fill(tab, scan, chosen) {
       };
       const descOk = () => { const de = q('[name="boxes[0][detail]"]'); return !!(de && String(de.value || '').trim()); };
       setAll();
+      // en Ocean los recuadros de las medidas pueden salir después de elegir el tipo
+      if (ocean && !dimsOk()) { for (let i = 0; i < 20 && !dimEls(); i++) await sleep(100); setAll(); await sleep(200); }
       const de = q('[name="boxes[0][detail]"]');
       const w = q('[name="boxes[0][weight]"]');
       const focus = el => { el.scrollIntoView({ block: 'center' }); el.focus(); if (el.select) el.select(); };
       if (!cust) return 'nocustomer';
       if (!descOk()) { if (de) focus(de); return 'nodesc'; }
       if (w && !scan.weight) { focus(w); return 'weight'; }
+      if (!dimsOk()) { const els = dimEls(); if (els) focus(els[0]); return 'dims'; }
       const pub = [...document.querySelectorAll('button[type=submit]')].find(b => /publish/i.test(b.textContent));
       if (!pub) return 'nopublish';
       await sleep(400);
@@ -544,10 +583,11 @@ async function fill(tab, scan, chosen) {
   const msg = {
     published: 'Publicado. Imprimiendo…',
     weight: 'Escribe el peso y dale a Publish.',
+    dims: '<span class="warn">Ocean: no encontré dónde poner las dimensiones. Escríbelas en Core Hub y dale a Publish.</span>',
     nodesc: fisPkg ? '<span class="warn">Paquete FIS / FT: no publiqué. Escribe la Description del paquete en Core Hub y dale a Publish.</span>' : '<span class="warn">No publiqué: falta la Description (no supe el grupo). Elígela y dale a Publish.</span>',
     nocustomer: '<span class="warn">Elige el cliente en Core Hub, revisa la Description y dale a Publish.</span>',
   }[outcome] || 'Revisa y dale a Publish.';
-  $('cur').innerHTML = `<span class="ok">Listo:</span> ${esc(cust ? cust.name : '(sin cliente)')} · ${esc(scan.supplier)} · ${esc(scan.tracking)}${scan.weight ? ' · ' + esc(scan.weight) + ' lbs' : ''}${desc ? ' · ' + esc(desc) : ''}<br>${msg}`;
+  $('cur').innerHTML = `<span class="ok">Listo:</span> ${esc(cust ? cust.name : '(sin cliente)')} · ${esc(scan.supplier)} · ${esc(scan.tracking)}${scan.mode === 'ocean' ? ' · 🚢 Ocean ' + esc((scan.dims || []).join('×')) : ''}${scan.weight ? ' · ' + esc(scan.weight) + ' lbs' : ''}${desc ? ' · ' + esc(desc) : ''}<br>${msg}`;
 }
 
 init();
