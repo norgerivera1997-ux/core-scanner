@@ -183,7 +183,7 @@ body.weighOk .scaleBox{box-shadow:0 0 0 2000px rgba(0,120,50,.35)}
 <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js"></script>
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="parser.js?v=amz1"></script>
+<script src="parser.js?v=tgt1"></script>
 <script src="bascula.js?v=b4"></script>
 <script src="voz.js?v=v4"></script>
 <script>
@@ -218,7 +218,16 @@ let paused = false, looping = false;
 let auto = true; try { auto = localStorage.getItem('cls_auto') !== '0'; } catch (e) {}
 // Aéreo (normal) u Ocean. La voz en Aéreo empieza APAGADA cada vez que se abre la app (no se guarda).
 let mode = 'air', voiceOn = false, voiceStage = '', labelText = '';
-let lastGeom = null, lastAutoTrk = '', lastAutoAt = 0, autoShot = false;
+let lastGeom = null, lastAutoTrk = '', lastAutoAt = 0, autoShot = false, lastAutoCodes = new Set();
+// Walmart y Target llevan siempre el mismo texto en el tracking: para saber si es el mismo paquete
+// que ya se envió se comparan sus códigos de barras, no el texto
+const FIXED_TRK = /^(delivery|drop off) by /i;
+function sameAsLast(r, codes) {
+  if (!lastAutoTrk || !r.tracking || r.tracking !== lastAutoTrk || Date.now() - lastAutoAt >= 30000) return false;
+  if (!FIXED_TRK.test(r.tracking)) return true;
+  return [...(codes || [])].some(c => lastAutoCodes.has(c));
+}
+function markSent() { lastAutoTrk = last.tracking; lastAutoAt = Date.now(); lastAutoCodes = new Set([...(last.codes || []), ...acc.codes]); }
 // Si ya tiene el tracking pero el nombre no sale claro en este tiempo, toma una foto completa como antes
 const NAME_WAIT = 8000;
 // ===== Captura poco a poco =====
@@ -291,7 +300,7 @@ function addTrkText(text) {
   if (acc.trk) return;
   const r = CLS.parseLabel([...acc.codes], text);
   if (r.supplier !== 'Amazon.com' || !/^TBA\d{12}$/.test(r.tracking)) return;
-  if (lastAutoTrk && r.tracking === lastAutoTrk && Date.now() - lastAutoAt < 30000) return;
+  if (sameAsLast(r, acc.codes)) return;
   acc.lastAct = Date.now();
   const k = r.supplier + '|' + r.tracking, n = (acc.txtTrk.get(k) || 0) + 1;
   acc.txtTrk.set(k, n);
@@ -302,7 +311,7 @@ function addText(text) {
   acc.texts.push(text); if (acc.texts.length > 6) acc.texts.shift();
   const r = CLS.parseLabel([...acc.codes], text, opts);
   // si en esta lectura sale el tracking del paquete que ya se envió, no es de este paquete
-  if (lastAutoTrk && r.tracking === lastAutoTrk && Date.now() - lastAutoAt < 30000) { acc.texts.pop(); return; }
+  if (sameAsLast(r, acc.codes)) { acc.texts.pop(); return; }
   const sc = textScore(r, text);
   if (r.search) {
     acc.lastAct = Date.now();
@@ -349,7 +358,7 @@ function finishFromAcc() {
   group = ''; fis = false; $('fdesc').value = ''; $('wt').value = ''; $('nm').placeholder = '';
   clearVoiceFields(); labelText = accText();
   fill(r);
-  if (last.tracking) { lastAutoTrk = last.tracking; lastAutoAt = Date.now(); }
+  if (last.tracking) markSent();
   $('notes').textContent = last.notes.join(' · ');
   $('res').classList.remove('hidden');
   beep();
@@ -649,7 +658,7 @@ async function liveLoop() {
     for (const c of codes) seen.set(c, now);
     if (codes.length) {
       const r1 = CLS.parseLabel(codes, accText());
-      if (r1.tracking && lastAutoTrk && r1.tracking === lastAutoTrk && now - lastAutoAt < 30000) {
+      if (sameAsLast(r1, codes)) {
         // el paquete que ya se envió sigue frente a la cámara: no mezclarlo con el siguiente
         lastAutoAt = now;
         if (acc.trk || acc.name) accReset();
@@ -855,7 +864,7 @@ $('shot').onclick = async () => {
   // mostrar ya el tracking; el nombre llega después
   fill(acc.trk ? accResult() : CLS.parseLabel(codes, accText()));
   // no volver a escanear solo este mismo paquete mientras siga frente a la cámara
-  if (last.tracking) { lastAutoTrk = last.tracking; lastAutoAt = Date.now(); }
+  if (last.tracking) markSent();
   $('nm').value = ''; $('nm').placeholder = 'Leyendo nombre…'; $('wt').value = '';
   group = ''; drawGroups(); fis = false; $('fdesc').value = ''; drawFis();
   $('notes').textContent = '';

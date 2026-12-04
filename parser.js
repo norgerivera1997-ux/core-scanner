@@ -5,7 +5,9 @@
   const SUPPLIERS = {
     'Amazon.com': 9, 'Fedex': 12, 'DHL': 40, 'Walmart': 488, 'Gofo Express': 887,
     'Lasership': 85, 'SwiftX': 1003, 'Ups': 33, 'USPS': 32, 'UniUni': 594,
-    'SpeedX': 522, 'Veho': 521, 'ONTRAC': 7181
+    'SpeedX': 522, 'Veho': 521, 'ONTRAC': 7181,
+    // Target: no sé su número en Core Hub; la extensión lo busca por el nombre en la lista de suppliers
+    'Target': 'Target'
   };
   const MS_CLIENT = 'Steffie Mando'; // cliente de PBM para el grupo MS cuando el nombre no sale
   const NOISE = /\b(A[I1L|]R|[O0]C[E3]A[NM]|SHIP\s*TO:?|TO:?|DELIVER\s*TO:?)\b/gi;
@@ -149,6 +151,7 @@
     if (/UNIUNI/.test(T)) return 'UniUni';
     if (/SPEEDX/.test(T)) return 'SpeedX';
     if (/\bVEHO\b/.test(T)) return 'Veho';
+    if (/TARGET/.test(T)) return 'Target';
     return '';
   }
 
@@ -156,6 +159,9 @@
     const T = text.toUpperCase();
     // Walmart: etiqueta de bolsa con Trip / AMBIENT / W+ → "delivery by Walmart"
     const walmart = /TRIP[:\s]*\d+|AMBIENT|CHILLED|FROZEN|\bW\+|WALMART/.test(T) || codes.some(c => /^2000\d{12,}$/.test(c));
+    // Target (TLMD = Target Local Delivery): en Core Hub no se pone ningún número (ni el TLMD… ni el CNTR#),
+    // se escribe "drop off by Target". Va primero para que no agarre el CNTR ni el Order de los códigos.
+    if (/T[L1I]MD|TARGET\s*L[O0]CAL|TARGET\.C[O0]M/.test(T)) return { supplier: 'Target', tracking: 'drop off by Target' };
     const b = fromBarcodes(codes, T);
     if (b) return b;
     if (walmart && !/FEDEX|\bUPS\b|AMAZON|USPS|DHL|GOFO/.test(T)) return { supplier: 'Walmart', tracking: 'delivery by Walmart' };

@@ -255,7 +255,7 @@ function connect() {
       const scan = JSON.parse(d.message);
       if (scan.type === 'needKey') { sendKey(); return; }
       if (!scan.tracking) return;
-      if (queue.some(q => q.tracking === scan.tracking && scan.tracking !== 'delivery by Walmart')) return;
+      if (queue.some(q => q.tracking === scan.tracking && !/^(delivery|drop off) by /i.test(scan.tracking))) return;
       queue.push(scan); save(); renderQueue();
     } catch (x) {}
   };
@@ -497,7 +497,15 @@ async function fill(tab, scan, chosen) {
         $j(u).trigger('change');
       }
       // Carrier: siempre vacío. Supplier: el transportista
-      $j('#supplier_id').val(String(scan.supplierId)).trigger('change');
+      // si el número no está en la lista (ej. Target), se busca el supplier por su nombre
+      const supSel = q('#supplier_id');
+      let supVal = String(scan.supplierId);
+      if (supSel && ![...supSel.options].some(o => o.value === supVal)) {
+        const want = String(scan.supplier || supVal).toLowerCase().trim();
+        const opt = [...supSel.options].find(o => o.text.toLowerCase().trim() === want) || [...supSel.options].find(o => o.value && o.text.toLowerCase().includes(want));
+        if (opt) supVal = opt.value;
+      }
+      $j('#supplier_id').val(supVal).trigger('change');
       // Number of boxes = 1
       const nb = document.getElementById('number_of_boxes');
       nb.value = '1'; fire(nb, 'input', 'change'); $j(nb).trigger('change');
