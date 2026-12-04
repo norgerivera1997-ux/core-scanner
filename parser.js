@@ -21,6 +21,13 @@
       .replace(/B/g, '8').replace(/Z/g, '2').replace(/G/g, '6');
   }
   const D = '[0-9OQDILSBZG|! ]'; // un "dígito" tal como lo puede leer el OCR
+  // FedEx: al lado de "TRK#" va una cajita con el código del formulario (0201, 0430, 0215…).
+  // El OCR la lee pegada al tracking ("0201 8600 5808 7998"): si sobran dígitos y empiezan con 0, se quita.
+  function fedexTrk(raw) {
+    let n = digits(raw).replace(/\D/g, '');
+    if (n.length >= 16 && n[0] === '0') n = n.slice(4);
+    return n.length >= 12 ? n.slice(0, 12) : '';
+  }
 
   // ---------- 1) Códigos de barras (lo más confiable) ----------
   function fromBarcodes(codes, T) {
@@ -54,8 +61,8 @@
     // FedEx: código largo (22 que empieza con 96, o 32-34 dígitos) → los últimos 12
     if ((t = find(/^(?:96\d{20}|\d{32,34})$/))) {
       // si el TRK# del texto está dentro del código largo, ese es el bueno
-      const tx = T.replace(/[ \t]+/g, ' ').match(new RegExp('TRK\\W{0,3}(' + D + '{12,18})'));
-      const trk = tx ? digits(tx[1]).replace(/\D/g, '').slice(0, 12) : '';
+      const tx = T.replace(/[ \t]+/g, ' ').match(new RegExp('T[RA][KX]\\W{0,3}(' + D + '{12,24})'));
+      const trk = tx ? fedexTrk(tx[1]) : '';
       if (trk.length === 12 && t.includes(trk)) return { supplier: 'Fedex', tracking: trk };
       const twelve = C.find(c => /^\d{12}$/.test(c) && t.includes(c));
       if (twelve) return { supplier: 'Fedex', tracking: twelve };
@@ -131,15 +138,21 @@
       }
       return { supplier: 'DHL', tracking: '', review: 'No encontré el Waybill' };
     }
-    if ((m = S.match(new RegExp('T[RA][KX]\\W{0,3}(' + D + '{12,18})')))) {
-      const n = digits(m[1]).replace(/\D/g, '');
-      if (n.length >= 12) return { supplier: 'Fedex', tracking: n.slice(0, 12), review: 'Tracking leído del texto, revísalo' };
+    if ((m = S.match(new RegExp('T[RA][KX]\\W{0,3}(' + D + '{12,24})')))) {
+      const n = fedexTrk(m[1]);
+      if (n) return { supplier: 'Fedex', tracking: n, review: 'Tracking leído del texto, revísalo' };
     }
     // FedEx: el tracking (12 dígitos) casi siempre empieza con 38, ej. 3858 0855 4633. Sirve cuando no se leyó "TRK#".
     // También sale al final del número largo de abajo: 9632 0019 6 (000 000 0000) 0 00 3858 0855 4633
     if (/FEDEX|FED EX|F[E3]D[E3]X/.test(S)) {
       const re = new RegExp('(?:^|[^0-9])(3[8B] ?' + D + '{2} ?' + D + '{4} ?' + D + '{4})(?![0-9])', 'g');
       while ((m = re.exec(S))) {
+        const n = digits(m[1]).replace(/\D/g, '');
+        if (n.length === 12) return { supplier: 'Fedex', tracking: n, review: 'Tracking leído del texto, revísalo' };
+      }
+      // cualquier tracking impreso en 3 grupos de 4 (ej. 8600 5808 7998), que no empiece con 0
+      const re2 = new RegExp('(?:^|[^0-9])([1-9]' + D + '{3} ' + D + '{4} ' + D + '{4})(?![0-9])', 'g');
+      while ((m = re2.exec(S))) {
         const n = digits(m[1]).replace(/\D/g, '');
         if (n.length === 12) return { supplier: 'Fedex', tracking: n, review: 'Tracking leído del texto, revísalo' };
       }
