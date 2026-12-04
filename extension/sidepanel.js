@@ -468,6 +468,14 @@ async function fill(tab, scan, chosen) {
   const desc = fisPkg ? String((scan.fis && scan.description) || '').trim() : (DESC[group] || '');
   // No sé el grupo de este cliente: preguntar aquí y aprenderlo para la próxima
   if (cust && !fisPkg && !desc && !scan.skipAsk) return askGroup(tab, scan, cust, ckey);
+  // Peso: PBM y JALEX se suben a la libra entera (10.25 → 11); DSR y GEO quedan igual que en la báscula.
+  // El teléfono ya lo manda redondeado; aquí se vuelve a calcular con el grupo real del cliente en Core Hub.
+  const exactG = forced || (fisPkg ? 'PBM' : '') || up(known) || sentG ||
+    (hasGroup(scanText(scan), 'JALEX|JLX') ? 'JALEX' : group === 'PBM' ? 'PBM' : '');
+  const rawW = parseFloat(String(scan.weightRaw || '').replace(',', '.'));
+  if (rawW > 0 && /^(PBM|JALEX|DSR|GEO)$/.test(exactG)) {
+    scan.weight = /^(PBM|JALEX)$/.test(exactG) ? String(Math.ceil(Math.round(rawW * 1000) / 1000)) : String(scan.weightRaw).trim();
+  }
 
   const [{ result: outcome }] = await chrome.scripting.executeScript({
     target: { tabId: tab.id }, world: 'MAIN',

@@ -51,6 +51,16 @@ small{color:var(--mut)}
 .keys button{margin:0;font-size:28px;min-height:56px;background:#1f2e3d}
 .pad .row button{margin-top:8px}
 body.padOpen{padding-bottom:440px}
+/* peso por báscula */
+.scaleBox{position:absolute;left:8%;right:8%;top:24%;height:28%;border:3px solid #ffd23f;border-radius:10px;pointer-events:none;box-shadow:0 0 0 2000px rgba(0,0,0,.35)}
+.scaleBox.ok{border-color:var(--ok)}
+.scaleBanner{position:absolute;left:0;right:0;top:3%;text-align:center;font-size:44px;font-weight:900;letter-spacing:2px;color:#ffd23f;text-shadow:0 2px 8px #000;pointer-events:none}
+.scaleBanner small{display:block;font-size:15px;font-weight:600;letter-spacing:0;color:#fff}
+.scaleBanner.ok{color:var(--ok);font-size:32px}
+.scaleManual{position:absolute;left:8%;top:54%;width:auto;min-height:40px;margin:0;padding:6px 12px;font-size:14px;background:rgba(0,0,0,.65);border:1px solid rgba(255,255,255,.4)}
+.scaleTest{position:absolute;right:8%;top:54%;height:40px;border-radius:6px;background:#000;border:1px solid rgba(255,255,255,.4);pointer-events:none}
+.padRound{font-size:15px;text-align:center;color:var(--acc);font-weight:700;min-height:0}
+.grpNeed{outline:3px solid var(--acc);border-radius:10px;padding:4px}
 </style>
 </head>
 <body>
@@ -64,7 +74,7 @@ body.padOpen{padding-bottom:440px}
 </div>
 
 <div id="app" class="hidden">
-  <div class="cam"><video id="v" playsinline muted autoplay></video><div class="frame"></div><button type="button" class="torch" id="torch" title="Linterna">🔦</button><div class="live" id="live">Buscando código de barras…</div></div>
+  <div class="cam"><video id="v" playsinline muted autoplay></video><div class="frame"></div><button type="button" class="torch" id="torch" title="Linterna">🔦</button><div class="live" id="live">Buscando código de barras…</div><div id="scaleUi" class="hidden"><div class="scaleBanner" id="scaleBanner">⚖️ PESO<small>Apunta la cámara al número de la báscula</small></div><div class="scaleBox" id="scaleBox"></div><button type="button" class="scaleManual" id="scaleManual">⌨️ Escribir a mano</button><canvas class="scaleTest" id="scaleTest"></canvas></div></div>
   <button class="main" id="shot">Escanear etiqueta</button>
   <div class="autobar" id="autobar"></div>
   <div class="status" id="st"></div>
@@ -89,6 +99,7 @@ body.padOpen{padding-bottom:440px}
     <button type="button" id="fisOn" style="width:auto;min-height:36px;padding:6px 10px;margin-top:8px;font-size:13px">Es FIS o FT (escribir descripción)</button>
     <label for="wt">Peso (lbs)</label>
     <input id="wt" inputmode="decimal" placeholder="Ej: 2.5">
+    <div id="wtRound" class="status warn"></div>
     <div id="notes" class="status warn"></div>
     <div class="row"><button id="again">Repetir</button><button class="main" id="send">Enviar a la PC</button></div>
   </div>
@@ -96,6 +107,7 @@ body.padOpen{padding-bottom:440px}
   <div id="pad" class="pad hidden">
     <div class="padInfo" id="padInfo"></div>
     <div class="padW"><span id="padW">0</span> <small>lbs</small></div>
+    <div class="padRound" id="padRound"></div>
     <div class="padSt" id="padSt"></div>
     <div class="keys" id="keys"></div>
     <div class="row"><button type="button" id="padAgain">Repetir</button><button type="button" id="padEdit">✎ Editar</button><button type="button" class="main" id="padSend">Enviar</button></div>
@@ -125,6 +137,7 @@ body.padOpen{padding-bottom:440px}
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script src="parser.js?v=poco1"></script>
+<script src="bascula.js?v=b1"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -270,7 +283,8 @@ function finishFromAcc() {
   $('notes').textContent = last.notes.join(' · ');
   $('res').classList.remove('hidden');
   beep();
-  if (last.tracking) padShow();
+  nameReady = true;
+  if (last.tracking) weightStep();
   st(last.needsReview ? 'Revisa los datos y escribe el peso.' : 'Todo leído. Escribe el peso y toca Enviar.', last.needsReview ? 'warn' : 'good');
 }
 // ===== Linterna (flash) =====
@@ -297,6 +311,17 @@ function drawAuto() {
   t.onclick = () => { auto = !auto; try { localStorage.setItem('cls_auto', auto ? '1' : '0'); } catch (e) {} if (acc.trk) acc.trkAt = Date.now(); drawAuto(); };
   bar.appendChild(t);
   bar.insertAdjacentHTML('beforeend', auto ? '<span>Junta el tracking y el nombre poco a poco y abre solo el peso.</span>' : '<span>Junta los datos; toca Escanear cuando quieras.</span>');
+  const s = document.createElement('button'); s.type = 'button';
+  s.textContent = scaleOn ? '⚖️ Peso por báscula: SÍ' : '⚖️ Peso por báscula: NO'; if (scaleOn) s.className = 'sel';
+  s.onclick = () => {
+    scaleOn = !scaleOn; try { localStorage.setItem('cls_scale', scaleOn ? '1' : '0'); } catch (e) {}
+    const open = !$('res').classList.contains('hidden') && last && last.tracking;
+    if (!scaleOn && scaleActive) { scaleStop(); if (open) padShow(); }
+    else if (scaleOn && open && !$('wt').value) scaleStart();
+    drawAuto();
+  };
+  bar.appendChild(s);
+  bar.insertAdjacentHTML('beforeend', scaleOn ? '<span>Después de la etiqueta, apunta a la báscula: lee el peso y envía solo.</span>' : '');
 }
 // sonido corto (en iPhone no hay vibración); el audio se activa con el primer toque en la pantalla
 let actx = null;
@@ -617,6 +642,7 @@ function padSync() {
   $('padW').textContent = $('wt').value || '0';
   const sup = $('sup').value ? $('sup').options[$('sup').selectedIndex].text : '';
   $('padInfo').textContent = [sup, $('trk').value, $('nm').value || $('nm').placeholder].filter(Boolean).join(' · ');
+  showRound();
 }
 function padShow() {
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
@@ -652,6 +678,8 @@ function drawGroups() {
     b.onclick = () => { group = g; drawGroups(); };
     $('grp').appendChild(b);
   }
+  if (group) $('grp').classList.remove('grpNeed');
+  showRound();
 }
 // al cambiar el nombre, si es un cliente conocido se pone su grupo
 function syncGroup() { const g = groupOfName($('nm').value); if (g && g !== group) { group = g; drawGroups(); } }
@@ -698,7 +726,7 @@ function fill(r, keepName) {
 $('shot').onclick = async () => {
   const v = $('v'); if (!v.videoWidth) return;
   const id = ++scanId;
-  paused = true; padDismissed = false; padHide();
+  paused = true; padDismissed = false; padHide(); scaleStop(); nameReady = false;
   $('res').classList.add('hidden');
   const c = grab(4000);
   st('Leyendo códigos de barras…');
@@ -720,8 +748,8 @@ $('shot').onclick = async () => {
   group = ''; drawGroups(); fis = false; $('fdesc').value = ''; drawFis();
   $('notes').textContent = '';
   $('res').classList.remove('hidden');
-  if (last.tracking) padShow();
-  st('Escribe el peso. Leyendo el nombre…');
+  if (last.tracking) weightStep();
+  st(scaleActive ? 'Apunta a la báscula. Leyendo el nombre…' : 'Escribe el peso. Leyendo el nombre…');
   let text = await ocr;
   if (id !== scanId) return;
   // Si el nombre no salió claro, probar la foto de lado y al revés, y quedarse con la mejor
@@ -778,10 +806,12 @@ $('shot').onclick = async () => {
   if (trkEdited) $('trk').value = trkNow;
   $('nm').placeholder = '';
   $('notes').textContent = last.notes.join(' · ');
-  if (last.tracking && !padDismissed) padShow(); else padSync();
-  st(last.needsReview ? 'Revisa los datos y escribe el peso.' : 'Todo leído. Escribe el peso y toca Enviar.', last.needsReview ? 'warn' : 'good');
+  nameReady = true;
+  if (scaleActive) { padSync(); scaleMaybeSend(); }
+  else if (last.tracking && !padDismissed) padShow(); else padSync();
+  if (!scaleActive) st(last.needsReview ? 'Revisa los datos y escribe el peso.' : 'Todo leído. Escribe el peso y toca Enviar.', last.needsReview ? 'warn' : 'good');
 };
-function resetScan() { padHide(); scanId++; accReset(); paused = false; $('live').textContent = 'Buscando código de barras…'; $('live').className = 'live'; $('live').style.background = ''; document.querySelector('.cam .frame').classList.remove('ok'); }
+function resetScan() { padHide(); scaleStop(); scanId++; accReset(); paused = false; $('live').textContent = 'Buscando código de barras…'; $('live').className = 'live'; $('live').style.background = ''; document.querySelector('.cam .frame').classList.remove('ok'); }
 // Repetir: deja volver a escanear el mismo paquete
 $('again').onclick = () => { $('res').classList.add('hidden'); lastAutoTrk = ''; resetScan(); st('Pasa la cámara por el tracking y el nombre.'); };
 $('live').onclick = () => { if (paused) return; accReset(); drawLive(); st('Borrado. Empieza otra vez con el paquete.'); };
@@ -789,16 +819,7 @@ $('torch').onclick = () => setTorch(!torchOn);
 
 $('send').onclick = async () => {
   const sel = $('sup');
-  // solo nombre y apellido: sin el grupo ni OCEAN/AIR (el grupo va aparte)
-  const typedName = $('nm').value.trim();
-  const search = /^(CoreONE|Orion Services|Steffie Mando)$/i.test(typedName) ? typedName : ((CLS.stripGroups || (x => x))(typedName) || typedName);
-  const isMS = !!(last && last.msGroup);
-  // Grupo final: el que tocó el usuario, o el leído; MS / Steffie Mando = PBM; Orion Services = GEO
-  let g = String(group || groupOfName(typedName) || (last ? last.group : '') || '').toUpperCase();
-  if (g === 'JLX') g = 'JALEX';
-  if (!g && (isMS || /^steffie mando$/i.test(search))) g = 'PBM';
-  if (!g && /^orion services$/i.test(search)) g = 'GEO';
-  if (fis) g = 'PBM';
+  const { search, isMS, g } = resolveGroup();
   const fisDesc = $('fdesc').value.trim();
   if (fis && !fisDesc) { st('Paquete FIS / FT: escribe la descripción antes de enviar.', 'err'); $('fdesc').focus(); return; }
   const description = fis ? fisDesc : g === 'PBM' ? 'General Cargo' : ['DSR', 'GEO', 'JALEX'].includes(g) ? 'Personal Effects' : '';
@@ -811,16 +832,169 @@ $('send').onclick = async () => {
   const noGroup = !msg.description;
   if (g !== group) { group = g; drawGroups(); }
   if (!/^\d+(\.\d+)?$/.test(msg.weight)) { st('Escribe el peso.', 'err'); if ($('pad').classList.contains('hidden')) $('wt').focus(); return; }
+  // PBM y JALEX: el peso se sube a la libra entera; DSR y GEO: igual que en la báscula
+  msg.weightRaw = msg.weight; msg.weight = weightFor(msg.weight, g);
   $('send').disabled = true;
   try {
     const r = await fetch('https://ntfy.sh/cls-' + code, { method: 'POST', body: JSON.stringify(msg) });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     learnName(msg.search);
     lastAutoAt = Date.now();
-    st(noGroup ? 'Enviado ✓ (sin grupo: la PC lo pone según el cliente)' : 'Enviado a la PC ✓', 'good'); $('res').classList.add('hidden'); resetScan();
+    st((noGroup ? 'Enviado ✓ (sin grupo: la PC lo pone según el cliente)' : 'Enviado a la PC ✓') + ' · ' + msg.weight + ' lbs' + (msg.weight !== msg.weightRaw ? ' (báscula ' + msg.weightRaw + ')' : ''), 'good'); $('res').classList.add('hidden'); resetScan();
   } catch (e) { st('No se pudo enviar: ' + e.message, 'err'); }
   $('send').disabled = false;
 };
+
+// ===== Redondeo del peso según el grupo =====
+// PBM y JALEX: cualquier fracción sube a la libra siguiente (10.25 → 11, 10.50 → 11; 10.00 se queda en 10).
+// DSR y GEO: se deja igual que en la báscula (10.25 → 10.25).
+const ROUND_UP = ['PBM', 'JALEX'];
+function weightFor(raw, g) {
+  raw = String(raw || '').trim().replace(',', '.');
+  const v = parseFloat(raw);
+  if (!(v > 0)) return raw;
+  return ROUND_UP.includes(g) ? String(Math.ceil(Math.round(v * 1000) / 1000)) : raw;
+}
+// Grupo final: el que tocó el usuario, o el leído; MS / Steffie Mando = PBM; Orion Services = GEO
+function resolveGroup() {
+  // solo nombre y apellido: sin el grupo ni OCEAN/AIR (el grupo va aparte)
+  const typedName = $('nm').value.trim();
+  const search = /^(CoreONE|Orion Services|Steffie Mando)$/i.test(typedName) ? typedName : ((CLS.stripGroups || (x => x))(typedName) || typedName);
+  const isMS = !!(last && last.msGroup);
+  let g = String(group || groupOfName(typedName) || (last ? last.group : '') || '').toUpperCase();
+  if (g === 'JLX') g = 'JALEX';
+  if (!g && (isMS || /^steffie mando$/i.test(search))) g = 'PBM';
+  if (!g && /^orion services$/i.test(search)) g = 'GEO';
+  if (fis) g = 'PBM';
+  return { typedName, search, isMS, g };
+}
+function showRound() {
+  const raw = $('wt').value.trim(), g = resolveGroup().g, out = weightFor(raw, g);
+  const t = raw && out !== raw ? `Se envía ${out} lbs (${g} redondea; báscula ${raw})` : '';
+  $('padRound').textContent = t; $('wtRound').textContent = t;
+}
+
+// ===== Peso por báscula (con la cámara) =====
+// Se prende y se apaga con el botón "⚖️ Peso por báscula". Apagado, todo sigue igual que antes (teclado del peso).
+// Prendido: después de leer la etiqueta sale un cartel grande "PESO"; acercas la cámara a la báscula, la app lee
+// el número (tiene que salir igual 3 veces, así espera a que la báscula se quede quieta), lo pone y envía solo.
+// Si falta el grupo, el nombre no está claro, es FIS/FT, etc., no envía solo: te deja revisar y tocar Enviar.
+let scaleOn = false; try { scaleOn = localStorage.getItem('cls_scale') === '1'; } catch (e) {}
+let scaleActive = false, scaleLooping = false, scaleReads = [], scaleLocked = '', scaleTimer = null, nameReady = true;
+function weightStep() { if (scaleOn) scaleStart(); else padShow(); }
+function scaleBanner(big, small, ok) {
+  $('scaleBanner').innerHTML = esc(big) + '<small>' + esc(small) + '</small>';
+  $('scaleBanner').classList.toggle('ok', !!ok);
+}
+function scaleLive(t, cls) { const l = $('live'); l.innerHTML = esc(t); l.className = 'live' + (cls ? ' ' + cls : ''); l.style.background = ''; }
+function scaleStart() {
+  scaleActive = true; scaleReads = []; scaleLocked = ''; cancelAutoSend();
+  padHide();
+  $('wt').value = ''; padSync();
+  $('scaleUi').classList.remove('hidden'); $('scaleBox').classList.remove('ok');
+  document.querySelector('.cam .frame').classList.remove('ok');
+  scaleBanner('⚖️ PESO', 'Apunta la cámara al número de la báscula');
+  scaleLive('Buscando el número de la báscula…', 'hint');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (!scaleLooping) scaleLoop();
+}
+function scaleStop() {
+  scaleActive = false; cancelAutoSend();
+  $('scaleUi').classList.add('hidden'); $('scaleBox').classList.remove('ok');
+}
+function cancelAutoSend() { if (scaleTimer) { clearTimeout(scaleTimer); scaleTimer = null; } }
+// Recorta de la cámara lo que está dentro del recuadro amarillo
+function scaleCrop() {
+  const v = $('v'), cr = v.parentElement.getBoundingClientRect(), br = $('scaleBox').getBoundingClientRect();
+  const vw = v.videoWidth, vh = v.videoHeight, k = Math.max(cr.width / vw, cr.height / vh);
+  const ox = (cr.width - vw * k) / 2, oy = (cr.height - vh * k) / 2;
+  const sx = Math.max(0, (br.left - cr.left - ox) / k), sy = Math.max(0, (br.top - cr.top - oy) / k);
+  const sw = Math.min(vw - sx, br.width / k), sh = Math.min(vh - sy, br.height / k);
+  const z = Math.min(1, 520 / sw);
+  const c = document.createElement('canvas'); c.width = Math.round(sw * z); c.height = Math.round(sh * z);
+  c.getContext('2d', { willReadFrequently: true }).drawImage(v, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return c;
+}
+function readScale(c) {
+  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, n = c.width * c.height;
+  const redness = new Uint8Array(n), red = new Uint8Array(n), lum = new Uint8Array(n);
+  for (let i = 0, j = 0; j < n; i += 4, j++) {
+    red[j] = d[i]; lum[j] = (d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000;
+    redness[j] = Math.max(0, Math.min(255, d[i] - 0.6 * (d[i + 1] + d[i + 2]) + 40));
+  }
+  // números rojos: primero "lo rojo" (quita reflejos blancos), luego el canal rojo, luego gris normal (pantallas LCD)
+  for (const g of [redness, red, lum]) { const w = CLSScale.toWeight(CLSScale.read(g, c.width, c.height)); if (w) return w; }
+  return '';
+}
+async function scaleLoop() {
+  scaleLooping = true;
+  while (scaleActive) {
+    const v = $('v');
+    if (v.videoWidth && !scaleLocked) {
+      try {
+        const c = scaleCrop();
+        const t = $('scaleTest'); t.height = 40; t.width = Math.round(40 * c.width / c.height); t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
+        const w = readScale(c);
+        if (!scaleActive) break;
+        scaleReads.push(w); if (scaleReads.length > 5) scaleReads.shift();
+        const hits = w ? scaleReads.filter(x => x === w).length : 0;
+        if (w && hits >= 3) scaleLock(w);
+        else scaleLive(w ? 'Leyendo: ' + w + ' lbs… quieto un momento' : 'Buscando el número de la báscula… ponlo dentro del recuadro', 'hint');
+      } catch (e) {}
+    }
+    await new Promise(r => setTimeout(r, 120));
+  }
+  scaleLooping = false;
+}
+function scaleLock(w) {
+  scaleLocked = w;
+  $('wt').value = w; padSync();
+  $('scaleBox').classList.add('ok');
+  beep();
+  scaleMaybeSend();
+}
+// Qué falta para enviar solo ('' = nada, se puede enviar)
+function autoBlock() {
+  if (!$('sup').value || !$('trk').value.trim()) return 'Revisa el supplier y el tracking';
+  if (last && last.notes && last.notes.some(isTrkNote)) return 'Revisa el tracking';
+  if (!$('nm').value.trim()) return 'Falta el nombre del cliente';
+  if (last && last.nameUnsure) return 'Confirma el nombre del cliente';
+  if (fis) return 'Paquete FIS / FT: escribe la descripción';
+  if (!resolveGroup().g) return 'Elige el grupo del paquete';
+  return '';
+}
+function scaleMaybeSend() {
+  if (!scaleActive || !scaleLocked) return;
+  const g = resolveGroup().g, out = weightFor(scaleLocked, g);
+  const shown = out !== scaleLocked ? `${scaleLocked} → ${out} lbs` : `${scaleLocked} lbs`;
+  if (!nameReady) { scaleBanner('✓ ' + shown, 'Leyendo el nombre…', true); scaleLive('Peso leído. Esperando el nombre del cliente…', 'ok'); return; }
+  const why = autoBlock();
+  if (why) {
+    // no se envía solo: deja revisar
+    scaleStop();
+    if (/grupo/.test(why)) $('grp').classList.add('grpNeed');
+    st('Peso de la báscula: ' + shown + '. ' + why + ' y toca Enviar.', 'warn');
+    $('res').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  scaleBanner('✓ ' + shown, 'Enviando… toca la pantalla para cancelar', true);
+  scaleLive('Enviando a la PC… (toca para cancelar)', 'ok');
+  cancelAutoSend();
+  scaleTimer = setTimeout(async () => {
+    scaleTimer = null;
+    if (!scaleActive || !scaleLocked) return;
+    await $('send').onclick();
+    if (!$('res').classList.contains('hidden')) scaleStop(); // no se pudo enviar: queda la tarjeta para revisar
+  }, 1500);
+}
+// tocar la cámara (o la tarjeta) mientras se va a enviar solo: se cancela y deja revisar
+document.querySelector('.cam').addEventListener('click', () => {
+  if (!scaleActive || !scaleTimer) return;
+  scaleStop(); st('Envío cancelado. Revisa los datos y toca Enviar.', 'warn');
+  $('res').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}, true);
+$('res').addEventListener('click', () => { if (scaleTimer) { scaleStop(); st('Envío cancelado. Revisa los datos y toca Enviar.', 'warn'); } }, true);
+$('scaleManual').onclick = e => { e.stopPropagation(); scaleStop(); padShow(); };
 
 drawAuto();
 show();
