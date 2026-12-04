@@ -171,7 +171,7 @@ body.padOpen{padding-bottom:440px}
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script src="parser.js?v=poco1"></script>
-<script src="bascula.js?v=b2"></script>
+<script src="bascula.js?v=b3"></script>
 <script src="voz.js?v=v4"></script>
 <script>
 {
@@ -369,7 +369,7 @@ function drawAuto() {
   const s = document.createElement('button'); s.type = 'button';
   s.textContent = scaleOn ? '⚖️ Peso por báscula: SÍ' : '⚖️ Peso por báscula: NO'; if (scaleOn) s.className = 'sel';
   s.onclick = () => {
-    scaleOn = !scaleOn; try { localStorage.setItem('cls_scale', scaleOn ? '1' : '0'); } catch (e) {}
+    scaleOn = !scaleOn; try { localStorage.setItem('cls_scale2', scaleOn ? '1' : '0'); } catch (e) {}
     const open = !$('res').classList.contains('hidden') && last && last.tracking;
     if (!scaleOn && scaleActive) { scaleStop(); if (open) padShow(); }
     else if (scaleOn && open && !$('wt').value) scaleStart();
@@ -948,7 +948,9 @@ function showRound() {
 // Prendido: después de leer la etiqueta sale un cartel grande "PESO"; acercas la cámara a la báscula, la app lee
 // el número con una sola lectura, lo pone y envía solo.
 // Si falta el grupo, el nombre no está claro, es FIS/FT, etc., no envía solo: te deja revisar y tocar Enviar.
-let scaleOn = false; try { scaleOn = localStorage.getItem('cls_scale') === '1'; } catch (e) {}
+// En Aéreo el peso sale de la báscula (viene prendido; se puede apagar con el botón si hace falta)
+let scaleOn = true; try { scaleOn = localStorage.getItem('cls_scale2') !== '0'; } catch (e) {}
+let scaleSeen = [];
 let scaleActive = false, scaleLooping = false, scaleLocked = '', scaleTimer = null, nameReady = true, scaleNext = null;
 // Después de la etiqueta: Ocean → dimensiones por voz; Aéreo con voz → peso con la cámara; si no, como antes
 function weightStep() {
@@ -961,12 +963,12 @@ function scaleBanner(big, small, ok) {
 }
 function scaleLive(t, cls) { const l = $('live'); l.innerHTML = esc(t); l.className = 'live' + (cls ? ' ' + cls : ''); l.style.background = ''; }
 function scaleStart() {
-  scaleActive = true; scaleLocked = ''; cancelAutoSend();
+  scaleActive = true; scaleLocked = ''; scaleSeen = []; cancelAutoSend();
   padHide();
   $('wt').value = ''; padSync();
   $('scaleUi').classList.remove('hidden'); $('scaleBox').classList.remove('ok');
   document.querySelector('.cam .frame').classList.remove('ok');
-  scaleBanner('⚖️ PESO', 'Apunta la cámara al número de la báscula');
+  scaleBanner('⚖️ PESO', 'Pon solo el número del peso dentro del recuadro');
   scaleLive('Buscando el número de la báscula…', 'hint');
   window.scrollTo({ top: 0, behavior: 'smooth' });
   if (!scaleLooping) scaleLoop();
@@ -997,16 +999,12 @@ function scaleCrop() {
   c.getContext('2d', { willReadFrequently: true }).drawImage(v, sx, sy, sw, sh, 0, 0, c.width, c.height);
   return c;
 }
+// Entrenado con las 2 básculas del trabajo: Xtremepower (números rojos LED, se lee la fila de arriba
+// WEIGHT) y Vision Tech (pantalla azul clara, números oscuros). Solo acepta pesos con 2 decimales que
+// terminen en 0 o 5 (ej. 2.80, 4.75, 56.90), que es como marcan las dos.
 function readScale(c) {
-  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, n = c.width * c.height;
-  const redness = new Uint8Array(n), red = new Uint8Array(n), lum = new Uint8Array(n);
-  for (let i = 0, j = 0; j < n; i += 4, j++) {
-    red[j] = d[i]; lum[j] = (d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000;
-    redness[j] = Math.max(0, Math.min(255, d[i] - 0.6 * (d[i + 1] + d[i + 2]) + 40));
-  }
-  // números rojos: primero "lo rojo" (quita reflejos blancos), luego el canal rojo, luego gris normal (pantallas LCD)
-  for (const g of [redness, red, lum]) { const w = CLSScale.toWeight(CLSScale.read(g, c.width, c.height)); if (w) return w; }
-  return '';
+  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  return CLSScale.readRGBA(d, c.width, c.height);
 }
 async function scaleLoop() {
   scaleLooping = true;
@@ -1018,9 +1016,14 @@ async function scaleLoop() {
         const t = $('scaleTest'); t.height = 40; t.width = Math.round(40 * c.width / c.height); t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
         const w = readScale(c);
         if (!scaleActive) break;
-        // con una sola lectura buena basta (el paquete ya está quieto en la báscula)
-        if (w) scaleLock(w);
-        else scaleLive('Buscando el número de la báscula… ponlo dentro del recuadro', 'hint');
+        // tiene que leer el MISMO número 3 veces seguidas (sin ninguna lectura distinta en medio)
+        // antes de aceptarlo; así una foto mal leída nunca se manda (ej. 2.80 → 2.1)
+        if (w) {
+          if (scaleSeen.length && scaleSeen[scaleSeen.length - 1] !== w) scaleSeen = [];
+          scaleSeen.push(w);
+          if (scaleSeen.length >= 3) scaleLock(w);
+          else scaleLive('Leyendo… ' + w + ' lbs (confirmando ' + scaleSeen.length + '/3)', 'hint');
+        } else if (!scaleSeen.length) scaleLive('Buscando el número… pon SOLO el número del peso dentro del recuadro', 'hint');
       } catch (e) {}
     }
     await new Promise(r => setTimeout(r, 120));
