@@ -183,7 +183,7 @@ body.weighOk .scaleBox{box-shadow:0 0 0 2000px rgba(0,120,50,.35)}
 <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js"></script>
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="parser.js?v=tgt1"></script>
+<script src="parser.js?v=tgt2"></script>
 <script src="bascula.js?v=b4"></script>
 <script src="voz.js?v=v4"></script>
 <script>
@@ -221,7 +221,7 @@ let mode = 'air', voiceOn = false, voiceStage = '', labelText = '';
 let lastGeom = null, lastAutoTrk = '', lastAutoAt = 0, autoShot = false, lastAutoCodes = new Set();
 // Walmart y Target llevan siempre el mismo texto en el tracking: para saber si es el mismo paquete
 // que ya se envió se comparan sus códigos de barras, no el texto
-const FIXED_TRK = /^(delivery|drop off) by /i;
+const FIXED_TRK = /^(delivery|drop off|dropped off) by /i;
 function sameAsLast(r, codes) {
   if (!lastAutoTrk || !r.tracking || r.tracking !== lastAutoTrk || Date.now() - lastAutoAt >= 30000) return false;
   if (!FIXED_TRK.test(r.tracking)) return true;

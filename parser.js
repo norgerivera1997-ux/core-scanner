@@ -160,8 +160,8 @@
     // Walmart: etiqueta de bolsa con Trip / AMBIENT / W+ → "delivery by Walmart"
     const walmart = /TRIP[:\s]*\d+|AMBIENT|CHILLED|FROZEN|\bW\+|WALMART/.test(T) || codes.some(c => /^2000\d{12,}$/.test(c));
     // Target (TLMD = Target Local Delivery): en Core Hub no se pone ningún número (ni el TLMD… ni el CNTR#),
-    // se escribe "drop off by Target". Va primero para que no agarre el CNTR ni el Order de los códigos.
-    if (/T[L1I]MD|TARGET\s*L[O0]CAL|TARGET\.C[O0]M/.test(T)) return { supplier: 'Target', tracking: 'drop off by Target' };
+    // se escribe "Dropped off by Target". Va primero para que no agarre el CNTR ni el Order de los códigos.
+    if (/T[L1I]MD|TARGET\s*L[O0]CAL|TARGET\.C[O0]M/.test(T)) return { supplier: 'Target', tracking: 'Dropped off by Target' };
     const b = fromBarcodes(codes, T);
     if (b) return b;
     if (walmart && !/FEDEX|\bUPS\b|AMAZON|USPS|DHL|GOFO/.test(T)) return { supplier: 'Walmart', tracking: 'delivery by Walmart' };

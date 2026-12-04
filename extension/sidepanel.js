@@ -255,7 +255,7 @@ function connect() {
       const scan = JSON.parse(d.message);
       if (scan.type === 'needKey') { sendKey(); return; }
       if (!scan.tracking) return;
-      if (queue.some(q => q.tracking === scan.tracking && !/^(delivery|drop off) by /i.test(scan.tracking))) return;
+      if (queue.some(q => q.tracking === scan.tracking && !/^(delivery|drop off|dropped off) by /i.test(scan.tracking))) return;
       queue.push(scan); save(); renderQueue();
     } catch (x) {}
   };
