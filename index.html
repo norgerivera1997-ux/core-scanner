@@ -12,7 +12,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,
 h1{font-size:18px;margin:12px 0}
 .cam{position:relative;width:100%;aspect-ratio:3/4;background:#000;border-radius:14px;overflow:hidden}
 video{width:100%;height:100%;object-fit:cover}
-.frame{position:absolute;inset:8%;border:2px dashed rgba(255,255,255,.5);border-radius:10px;pointer-events:none}
+.frame{position:absolute;inset:3%;border:2px dashed rgba(255,255,255,.22);border-radius:10px;pointer-events:none}
 button{font:inherit;font-weight:600;border:0;border-radius:12px;padding:14px;min-height:48px;width:100%;margin-top:10px;background:var(--card);color:var(--ink)}
 button.main{background:var(--acc);color:#111;font-size:19px}
 button:disabled{opacity:.5}
@@ -131,8 +131,11 @@ let auto = true; try { auto = localStorage.getItem('cls_auto') !== '0'; } catch 
 const DIST = { cerca: 0.40, normal: 0.30, lejos: 0.22 };
 let distMode = 'normal'; try { distMode = localStorage.getItem('cls_dist') || 'normal'; } catch (e) {}
 if (!DIST[distMode]) distMode = 'normal';
-const AUTO_MAX = 0.93, HOLD_MS = 700;
+// La etiqueta NO tiene que estar dentro del recuadro ni centrada: si el tracking se lee bien
+// y el código se ve a buena distancia, escanea aunque esté de lado, en una esquina o salida del cuadro.
+const HOLD_MS = 450;
 let lastGeom = null, holdTrk = '', holdSince = 0, lastAutoTrk = '', lastAutoAt = 0, autoShot = false;
+let goodGeom = null, goodGeomAt = 0; // último tamaño del código visto (vale ~1.5 s aunque un cuadro salga borroso)
 function drawAuto() {
   const bar = $('autobar'); bar.innerHTML = '';
   const t = document.createElement('button'); t.type = 'button';
@@ -219,7 +222,7 @@ async function startCam() {
     st('Preparando el lector de texto…');
     worker = await Tesseract.createWorker('eng');
     try { await worker.setParameters({ preserve_interword_spaces: '1' }); } catch (e) {}
-    st(auto ? 'Listo. Acerca el teléfono a la etiqueta: cuando se vea bien, escanea sola.' : 'Listo. Acerca el teléfono a la etiqueta; cuando salga en verde toca Escanear.', 'good');
+    st(auto ? 'Listo. Acerca el teléfono a la etiqueta (no hace falta centrarla): cuando lea el tracking, escanea sola.' : 'Listo. Acerca el teléfono a la etiqueta; cuando salga en verde toca Escanear.', 'good');
   }
   if (!looping) { looping = true; liveLoop(); }
 }
@@ -307,6 +310,7 @@ async function liveLoop() {
     const geom = lastGeom;
     if (paused) { setTimeout(liveLoop, 200); return; }
     const now = Date.now();
+    if (geom) { goodGeom = geom; goodGeomAt = now; }
     for (const c of codes) seen.set(c, now);
     const r = CLS.parseLabel(recentCodes(auto ? 3000 : 8000), '');
     const live = $('live'), frame = document.querySelector('.cam .frame');
@@ -323,12 +327,9 @@ async function liveLoop() {
       lastAutoAt = now; holdSince = 0;
       seen.clear(); for (const c of codes) seen.set(c, now);
       setLive('Ya escaneado · pon el siguiente paquete');
-    } else if (!geom || !codes.length) {
-      holdSince = 0; setLive('✓ ' + r.tracking + ' · mantén la etiqueta en el cuadro', 'hint');
-    } else if (geom.frac < DIST[distMode]) {
+    } else if ((g => g && g.frac < DIST[distMode])(geom || (now - goodGeomAt < 1500 ? goodGeom : null))) {
+      // solo se pide acercarse si el código se ve claramente pequeño; ya no importa si está centrado o en el borde
       holdSince = 0; setLive('Acércate un poco más…', 'hint');
-    } else if (geom.frac > AUTO_MAX || geom.edge) {
-      holdSince = 0; setLive('Aléjate un poco o centra la etiqueta', 'hint');
     } else {
       if (holdTrk !== r.tracking || !holdSince) { holdTrk = r.tracking; holdSince = now; }
       const p = Math.min(1, (now - holdSince) / HOLD_MS);
@@ -345,7 +346,7 @@ async function liveLoop() {
 
 // Prepara la foto para el lector de texto: recorta bordes, gris, más contraste, tamaño ideal
 function prepForOCR(src) {
-  const cx = Math.round(src.width * 0.04), cy = Math.round(src.height * 0.04);
+  const cx = Math.round(src.width * 0.01), cy = Math.round(src.height * 0.01); // casi sin recortar: el nombre puede estar pegado al borde
   const w = src.width - 2 * cx, h = src.height - 2 * cy;
   const k = Math.min(1, 1600 / Math.max(w, h));
   const c = document.createElement('canvas');
