@@ -1111,9 +1111,8 @@ function scaleMaybeSend() {
     return;
   }
   if (!nameReady) { scaleBanner('✓ ' + shown, 'Leyendo el nombre…', true); scaleLive('Peso leído. Esperando el nombre del cliente…', 'ok'); return; }
-  // Aéreo: si el número leído también está impreso en la etiqueta, puede que la cámara haya visto el
-  // label y no la báscula. No se manda solo: tú confirmas.
-  const why = autoBlock() || (mode !== 'ocean' && inLabel(scaleLocked) ? 'Ese número también sale en la etiqueta: confirma que es el de la báscula' : '');
+  // el peso de la báscula se manda directo, sin pedir confirmación
+  const why = autoBlock();
   if (why) {
     // no se envía solo: deja revisar
     scaleStop();
