@@ -112,6 +112,10 @@ body.padOpen{padding-bottom:440px}
     <div class="row"><button id="knownClose">Cerrar</button><button class="main" id="knownSave">Guardar lista</button></div>
     <label class="row" style="display:block;margin-top:10px"><small>O importa el archivo de clientes de Core Hub (.txt, un nombre por línea). Se suma a la lista y se queda solo en este teléfono.</small>
       <input type="file" id="knownFile" accept=".txt,.csv,text/plain" style="margin-top:6px;color:var(--ink)"></label>
+    <div style="margin-top:12px"><small id="listMsg" style="display:block">La lista de todos los clientes de Core Hub viene incorporada y se carga sola al emparejar con la PC.</small>
+      <small style="display:block;margin-top:6px">Si no carga sola, escribe aquí la clave de la lista:</small>
+      <div class="row"><input id="listKey" type="password" autocomplete="off" style="font:inherit;font-size:15px;flex:1;padding:10px;border-radius:10px;border:1px solid #2c3b4a;background:#0c131a;color:var(--ink)"><button id="listKeyBtn">Abrir lista</button></div>
+    </div>
   </div>
 </div>
 
@@ -328,8 +332,64 @@ function show() {
   $('app').classList.toggle('hidden', !code);
   $('pc').textContent = code;
   $('kCount').textContent = known.length;
-  if (code) startCam();
+  if (code) { startCam(); loadClientList(); }
 }
+
+// ===== Lista de clientes incorporada =====
+// clientes.enc trae todos los clientes de Core Hub con su grupo, cifrados (en GitHub no se pueden leer).
+// La clave la manda sola la extensión de la PC al emparejarse; se guarda en el teléfono y no hay que
+// cargar nada a mano. Si llega una versión nueva de la lista, se vuelve a abrir sola.
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function openList(file, pw) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64(file.salt), iterations: file.it, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(file.iv) }, key, b64(file.ct));
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+// Pide la clave a la extensión (por el mismo canal del código de emparejamiento) y la espera unos segundos
+async function keyFromPC() {
+  try { await fetch('https://ntfy.sh/cls-' + code, { method: 'POST', body: JSON.stringify({ type: 'needKey' }) }); } catch (e) { return ''; }
+  for (let i = 0; i < 8; i++) {
+    await new Promise(r => setTimeout(r, 2000));
+    try {
+      const t = await (await fetch('https://ntfy.sh/cls-' + code + '-k/json?poll=1&since=12h', { cache: 'no-store' })).text();
+      const msgs = t.split('\n').filter(Boolean).map(l => { try { return JSON.parse(JSON.parse(l).message); } catch (e) { return null; } }).filter(m => m && m.type === 'key' && m.pw);
+      if (msgs.length) return msgs[msgs.length - 1].pw;
+    } catch (e) {}
+  }
+  return '';
+}
+let listBusy = false;
+async function loadClientList(manualPw) {
+  if (listBusy) return; listBusy = true;
+  try {
+    const file = await (await fetch('clientes.enc', { cache: 'no-cache' })).json();
+    let have = ''; try { have = localStorage.getItem('cls_list_v') || ''; } catch (e) {}
+    if (have === file.v && !manualPw) return;
+    let pw = manualPw || ''; if (!pw) try { pw = localStorage.getItem('cls_list_pw') || ''; } catch (e) {}
+    let data = null;
+    if (pw) try { data = await openList(file, pw); } catch (e) { data = null; }
+    if (!data && !manualPw) { pw = await keyFromPC(); if (pw) try { data = await openList(file, pw); } catch (e) { data = null; } }
+    if (!data) {
+      $('listMsg').textContent = manualPw ? 'Esa clave no abre la lista.' : 'Lista de clientes pendiente: abre la extensión en la PC (con la clave puesta) y vuelve a abrir esta página.';
+      if (manualPw) st('Esa clave no abre la lista de clientes.', 'err');
+      return;
+    }
+    const names = [];
+    for (const [n, g] of data.n) {
+      names.push(n);
+      if (g) kGroups[((CLS.stripGroups || (x => x))(n.replace(/\s+/g, ' '))).toLowerCase()] = g;
+    }
+    try { localStorage.setItem('cls_known_grp', JSON.stringify(kGroups)); } catch (x) {}
+    known = names.concat(known); saveKnown();
+    try { localStorage.setItem('cls_list_pw', pw); localStorage.setItem('cls_list_v', file.v); } catch (e) {}
+    $('listMsg').textContent = 'Lista de clientes incorporada (' + file.v + ').';
+    st('Lista de clientes cargada: ' + known.length.toLocaleString() + ' clientes.', 'good');
+  } catch (e) {
+    $('listMsg').textContent = 'No pude cargar la lista de clientes: ' + e.message;
+  } finally { listBusy = false; }
+}
+$('listKeyBtn').onclick = () => { const v = $('listKey').value.trim(); if (v) loadClientList(v); };
 $('savePair').onclick = () => {
   const v = $('code').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (v.length < 8) { alert('El código tiene que tener al menos 8 letras o números'); return; }

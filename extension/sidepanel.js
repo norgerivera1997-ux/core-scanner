@@ -6,6 +6,7 @@ const isLogin = u => /\/login/i.test(u || '');
 const prefixOf = u => { try { const seg = new URL(u).pathname.split('/').filter(Boolean)[0]; return seg && !/^received$/i.test(seg) ? '/' + seg : ''; } catch (e) { return '/admin'; } };
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let listKey = '';
 let code = '', es = null, queue = [], busy = false, waiting = false, printerOk = false, printerName = '';
 let orion = []; // nombres de clientes que van como "Orion Services"
 
@@ -215,7 +216,8 @@ function newCode() {
 }
 
 async function init() {
-  const s = await chrome.storage.local.get(['code', 'queue', 'printerOk', 'printerName', 'orion', 'clientRows', 'clientsAt', 'learned', 'manual']);
+  const s = await chrome.storage.local.get(['listKey', 'code', 'queue', 'printerOk', 'printerName', 'orion', 'clientRows', 'clientsAt', 'learned', 'manual']);
+  listKey = s.listKey || ''; renderKey();
   learned = s.learned || {}; manual = s.manual || []; renderManual();
   clientRows = s.clientRows || []; clientsAt = s.clientsAt || 0; buildKnown(); renderClients();
   printerOk = !!s.printerOk; printerName = s.printerName || '';
@@ -244,13 +246,14 @@ $('osave').onclick = async () => {
 function connect() {
   if (es) es.close();
   es = new EventSource(`https://ntfy.sh/cls-${code}/sse`);
-  es.onopen = () => { $('conn').textContent = 'Conectado. Escanea con el iPhone.'; $('conn').className = 'ok'; };
+  es.onopen = () => { $('conn').textContent = 'Conectado. Escanea con el iPhone.'; $('conn').className = 'ok'; sendKey(); };
   es.onerror = () => { $('conn').textContent = 'Sin conexión, reintentando…'; $('conn').className = 'err'; };
   es.onmessage = e => {
     try {
       const d = JSON.parse(e.data);
       if (d.event !== 'message') return;
       const scan = JSON.parse(d.message);
+      if (scan.type === 'needKey') { sendKey(); return; }
       if (!scan.tracking) return;
       if (queue.some(q => q.tracking === scan.tracking && scan.tracking !== 'delivery by Walmart')) return;
       queue.push(scan); save(); renderQueue();
@@ -259,6 +262,20 @@ function connect() {
 }
 
 function save() { chrome.storage.local.set({ queue }); }
+
+// ---- Clave de la lista de clientes del escáner ----
+// El escáner del teléfono trae la lista de clientes cifrada (clientes.enc). La clave no está en GitHub:
+// se guarda aquí, en cada computadora, y se le manda al teléfono emparejado cuando la pide.
+function renderKey() { $('kst').textContent = listKey ? '✓ puesta' : '(falta)'; $('kst').className = listKey ? 'ok' : 'warn'; }
+async function sendKey() {
+  if (!listKey || !code) return;
+  try { await fetch(`https://ntfy.sh/cls-${code}-k`, { method: 'POST', body: JSON.stringify({ type: 'key', pw: listKey }) }); } catch (x) {}
+}
+$('lksave').onclick = async () => {
+  listKey = $('lkey').value.trim(); $('lkey').value = '';
+  await chrome.storage.local.set({ listKey }); renderKey(); sendKey();
+  $('lkmsg').textContent = listKey ? 'Guardada ✓' : 'Borrada'; setTimeout(() => $('lkmsg').textContent = '', 2000);
+};
 function renderQueue() {
   $('qn').textContent = queue.length;
   $('queue').innerHTML = queue.map((q, i) =>
