@@ -470,6 +470,53 @@
     return clean(out.join(' '));
   }
 
+  // ---------- El grupo leído con errores del OCR ----------
+  // El OCR a veces lee el grupo un poco mal ("CEO", "GFO", "OSR", "DSK", "PBN", "ILX"), con guion
+  // ("Juan GEO-Perez") o con las letras separadas ("G E O"). Antes de buscar el nombre se deja
+  // escrito bien ("GEO", "DSR"…) y suelto, así se quita del nombre y se sabe el grupo.
+  // Solo se acepta un cambio por letras que se parecen (para no tocar nombres como "Leo" o "Rex").
+  const LOOKS = {
+    P: 'PFR', B: 'B8ER3', M: 'MNHW', D: 'DO0B', S: 'S5$', R: 'RKPB', G: 'GC6OQ', E: 'EF3B', O: 'O0QDCU',
+    J: 'JI1LT|', L: 'LI1|', X: 'XKY', F: 'FEP', I: 'I1LT|', C: 'CGO('
+  };
+  const USUAL = { O: '0', B: '8', S: '5$', G: '6', E: '3', I: '1|', L: '1|' };
+  const GROUP_CODES = ['PBM', 'DSR', 'GEO', 'JLX', 'FIS', 'CCC'];
+  const NOT_GROUP = /^(LEO|REX|DEO|FEO|GEE|SEO|BEO|CEE|FIX|DIS|PER|DOR|DOS|SON|DEL|RIO|GOO|ROS|BOO|OCC|EIS|DIX|JIM|LIX)$/i;
+  function fuzzyGroup(tok) {
+    const t = tok.toUpperCase();
+    if (t.length !== 3 || NOT_GROUP.test(t)) return '';
+    for (const code of GROUP_CODES) {
+      let off = 0, ok = true;
+      for (let k = 0; k < 3 && ok; k++) {
+        if (t[k] === code[k]) continue;
+        if (USUAL[code[k]] && USUAL[code[k]].includes(t[k])) continue;   // 0→O, 5→S, 8→B… no cuentan
+        if (LOOKS[code[k]] && LOOKS[code[k]].includes(t[k])) off++; else ok = false;
+      }
+      if (ok && off <= 1) return code;
+    }
+    return '';
+  }
+  const GRP_WORD = 'P[B8]M|D[S5]R|[G6][E3][O0]|J[A4]L[E3]X|JLX|F[I1]S|CCC';
+  function fixGroupTokens(text) {
+    return String(text || '').split('\n').map(line => {
+      // letras separadas: "G E O", "D S R", "P B M"
+      line = line.replace(/(^|[^A-Za-z])([GgDdPpJj6])[ .]([EeSsBbLl35])[ .]([OoRrMmXx0])(?![A-Za-z])/g, (m, a, x, y, z) => {
+        const g = fuzzyGroup(x + y + z); return g ? a + g : m;
+      });
+      // pegado con guion o barra: "GEO-Perez", "Juan-GEO-Perez", "Perez/DSR"
+      line = line.replace(new RegExp('(^|[^A-Za-z])(' + GRP_WORD + ')[\\-/_](?=[A-Za-z])', 'gi'), '$1$2 ')
+        .replace(new RegExp('([A-Za-z])[\\-/_](' + GRP_WORD + ')(?![A-Za-z])', 'gi'), '$1 $2');
+      // palabra suelta de 3 letras que es el grupo leído con un error
+      line = line.replace(/(^|[^A-Za-z0-9$|(])([A-Za-z0-9$|(]{3})(?![A-Za-z0-9])/g, (m, a, tok) => {
+        if (!/[A-Za-z]/.test(tok) || /^\d+$/.test(tok)) return m;
+        // solo palabras en mayúsculas (como vienen los grupos en la etiqueta)
+        if (/[a-z]/.test(tok)) return m;
+        const g = fuzzyGroup(tok); return g ? a + g : m;
+      });
+      return line;
+    }).join('\n');
+  }
+
   function fullNameFrom(name) {
     // una inicial con punto ("Jose A. Rodriguez") se queda dentro del nombre
     // el grupo en medio del nombre se salta (no parte el nombre en dos)
@@ -647,7 +694,9 @@
     opts = opts || {};
     const tr = findTracking(codes, text);
     // con la lista de clientes, los nombres pegados se separan antes de buscar el nombre
-    const nameText = opts.known && opts.known.length ? splitGlued(text, opts.known) : text;
+    // el grupo leído con errores ("CEO", "G E O", "GEO-Perez") se deja bien escrito antes de buscar el nombre
+    const gText = fixGroupTokens(text);
+    const nameText = opts.known && opts.known.length ? splitGlued(gText, opts.known) : gText;
     const nm = findName(nameText);
     // Todas las opciones de nombre que parecen "Nombre Apellido", limpias
     const options = [];
@@ -680,7 +729,10 @@
     }
     if (!nm.group && nm.search) {
       // el grupo puede venir en otra línea aunque el nombre salga de la lista
-      const g = text.match(GROUP_RE) || text.match(GROUP_GLUED);
+      const g = gText.match(GROUP_RE) || gText.match(GROUP_GLUED)
+        // pegado al nombre sin espacio: "DSRJUAN PEREZ", "JUAN PEREZDSR"
+        || gText.match(/(?:^|[^A-Z])(P[B8]M|D[S5]R|J[A4]L[E3]X|JLX)(?=[A-Z]{3})/i)
+        || gText.match(/(?<=[A-Z]{3})(P[B8]M|D[S5]R|[G6][E3][O0]|J[A4]L[E3]X|JLX)(?![A-Z])/i);
       if (g) nm.group = normGroup(g[1]);
     }
     const notes = [];
