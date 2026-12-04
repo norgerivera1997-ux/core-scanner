@@ -59,6 +59,19 @@ body.padOpen{padding-bottom:440px}
 .scaleBanner.ok{color:var(--ok);font-size:32px}
 .scaleManual{position:absolute;left:8%;top:54%;width:auto;min-height:40px;margin:0;padding:6px 12px;font-size:14px;background:rgba(0,0,0,.65);border:1px solid rgba(255,255,255,.4)}
 .scaleTest{position:absolute;right:8%;top:54%;height:40px;border-radius:6px;background:#000;border:1px solid rgba(255,255,255,.4);pointer-events:none}
+/* modo PESO: toda la pantalla cambia a rojo para saber de un vistazo que ahora pide el peso */
+body{transition:background-color .15s}
+body.weighing{background:#7a0010}
+body.weighing .cam{box-shadow:0 0 0 5px #ff1a1a,0 0 28px 6px rgba(255,26,26,.8);animation:weighPulse 1s ease-in-out infinite}
+body.weighing .scaleBox{box-shadow:0 0 0 2000px rgba(190,0,0,.42)}
+body.weighing .scaleBanner{color:#fff}
+body.weighing .scaleBanner:not(.ok){background:#e00012;left:10%;right:10%;border-radius:14px;padding:4px 0 6px;text-shadow:none}
+body.weighing .cam::after{content:"";position:absolute;inset:0;background:#ff0018;pointer-events:none;animation:weighFlash .45s ease-out forwards}
+body.weighOk{background:#0d5a2c}
+body.weighOk .cam{box-shadow:0 0 0 5px var(--ok),0 0 28px 6px rgba(47,191,113,.8);animation:none}
+body.weighOk .scaleBox{box-shadow:0 0 0 2000px rgba(0,120,50,.35)}
+@keyframes weighPulse{50%{box-shadow:0 0 0 9px #ff1a1a,0 0 40px 12px rgba(255,26,26,.95)}}
+@keyframes weighFlash{0%{opacity:.85}100%{opacity:0}}
 .padRound{font-size:15px;text-align:center;color:var(--acc);font-weight:700;min-height:0}
 .grpNeed{outline:3px solid var(--acc);border-radius:10px;padding:4px}
 /* voz: dimensiones y descripción (en inglés) */
@@ -978,6 +991,7 @@ function scaleStart() {
   padHide();
   $('wt').value = ''; padSync();
   $('scaleUi').classList.remove('hidden'); $('scaleBox').classList.remove('ok');
+  document.body.classList.remove('weighOk'); document.body.classList.add('weighing');
   document.querySelector('.cam .frame').classList.remove('ok');
   scaleBanner('⚖️ PESO', 'Pon solo el número del peso dentro del recuadro');
   scaleLive('Buscando el número de la báscula…', 'hint');
@@ -997,6 +1011,7 @@ function scaleStop() {
   scaleActive = false; cancelAutoSend();
   if (torchForScale) { torchForScale = false; setTorch(true, true); }
   $('scaleUi').classList.add('hidden'); $('scaleBox').classList.remove('ok');
+  document.body.classList.remove('weighing', 'weighOk');
 }
 function cancelAutoSend() { if (scaleTimer) { clearTimeout(scaleTimer); scaleTimer = null; } if (scaleNext) { clearTimeout(scaleNext); scaleNext = null; } }
 // Recorta de la cámara lo que está dentro del recuadro amarillo
@@ -1050,6 +1065,7 @@ function scaleLock(w) {
   scaleDec = decOf(w); try { localStorage.setItem('cls_scale_dec', String(scaleDec)); } catch (e) {}
   $('wt').value = w; padSync();
   $('scaleBox').classList.add('ok');
+  if (scaleActive) { document.body.classList.remove('weighing'); document.body.classList.add('weighOk'); }
   beep();
   scaleMaybeSend();
 }
