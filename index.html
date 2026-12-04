@@ -395,13 +395,31 @@ function drawAuto() {
 // sonido corto (en iPhone no hay vibración); el audio se activa con el primer toque en la pantalla
 let actx = null;
 document.addEventListener('touchend', () => { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); } catch (e) {} }, { passive: true });
-function beep() {
-  if (navigator.vibrate) navigator.vibrate(80);
+// "PING" fuerte y brillante: 2 notas rápidas hacia arriba (tipo campanita), con un compresor para que suene
+// lo más alto posible sin distorsionar. tipo 'peso' = aviso distinto (3 toques) cuando empieza a pedir el peso.
+let pingOut = null;
+function pingNote(f, t0, dur, vol) {
+  [[f, 'square', vol * 0.35], [f, 'triangle', vol], [f * 2, 'sine', vol * 0.5]].forEach(([fr, ty, v]) => {
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = ty; o.frequency.setValueAtTime(fr, t0);
+    g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(v, t0 + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(pingOut); o.start(t0); o.stop(t0 + dur + 0.02);
+  });
+}
+function beep(tipo) {
+  if (navigator.vibrate) navigator.vibrate(tipo === 'peso' ? [90, 60, 90] : 80);
   try {
     if (!actx) return;
-    const o = actx.createOscillator(), g = actx.createGain();
-    o.frequency.value = 1320; g.gain.setValueAtTime(0.25, actx.currentTime); g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + 0.15);
-    o.connect(g); g.connect(actx.destination); o.start(); o.stop(actx.currentTime + 0.16);
+    if (actx.state === 'suspended') actx.resume();
+    if (!pingOut) {
+      const c = actx.createDynamicsCompressor(), m = actx.createGain();
+      c.threshold.value = -12; c.knee.value = 6; c.ratio.value = 12; c.attack.value = 0.001; c.release.value = 0.1;
+      m.gain.value = 1.6; c.connect(m); m.connect(actx.destination); pingOut = c;
+    }
+    const t = actx.currentTime + 0.01;
+    if (tipo === 'peso') { pingNote(2093, t, 0.12, 1); pingNote(1568, t + 0.13, 0.12, 1); pingNote(2093, t + 0.26, 0.22, 1); }
+    else { pingNote(1568, t, 0.09, 1); pingNote(2349, t + 0.09, 0.28, 1); }
   } catch (e) {}
 }
 // Tamaño y posición del código de barras lineal más largo del cuadro
@@ -992,6 +1010,7 @@ function scaleStart() {
   $('wt').value = ''; padSync();
   $('scaleUi').classList.remove('hidden'); $('scaleBox').classList.remove('ok');
   document.body.classList.remove('weighOk'); document.body.classList.add('weighing');
+  beep('peso');
   document.querySelector('.cam .frame').classList.remove('ok');
   scaleBanner('⚖️ PESO', 'Pon solo el número del peso dentro del recuadro');
   scaleLive('Buscando el número de la báscula…', 'hint');
