@@ -35,6 +35,16 @@ input,select{font:inherit;font-size:16px;width:100%;padding:10px;border-radius:1
 .chips button.sel{background:var(--acc);color:#111;border-color:var(--acc);font-weight:700}
 .chips button{width:auto;min-height:36px;padding:6px 10px;margin:0;font-size:13px;font-weight:500;background:#0c131a;border:1px solid #2c3b4a}
 small{color:var(--mut)}
+/* teclado del peso: sale solo al escanear, sin bajar ni tocar el campo */
+.pad{position:fixed;left:0;right:0;bottom:0;z-index:20;background:#101a24;border-top:2px solid var(--acc);border-radius:16px 16px 0 0;box-shadow:0 -8px 30px rgba(0,0,0,.6);padding:10px 12px calc(env(safe-area-inset-bottom) + 10px)}
+.padInfo{font-size:14px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.padW{font-size:42px;font-weight:800;text-align:center;line-height:1.1;margin-top:4px}
+.padW small{font-size:18px;font-weight:600}
+.padSt{font-size:13px;text-align:center;min-height:18px;color:var(--mut)}
+.keys{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:6px}
+.keys button{margin:0;font-size:28px;min-height:56px;background:#1f2e3d}
+.pad .row button{margin-top:8px}
+body.padOpen{padding-bottom:440px}
 </style>
 </head>
 <body>
@@ -77,6 +87,14 @@ small{color:var(--mut)}
     <div class="row"><button id="again">Repetir</button><button class="main" id="send">Enviar a la PC</button></div>
   </div>
 
+  <div id="pad" class="pad hidden">
+    <div class="padInfo" id="padInfo"></div>
+    <div class="padW"><span id="padW">0</span> <small>lbs</small></div>
+    <div class="padSt" id="padSt"></div>
+    <div class="keys" id="keys"></div>
+    <div class="row"><button type="button" id="padAgain">Repetir</button><button type="button" id="padEdit">✎ Editar</button><button type="button" class="main" id="padSend">Enviar</button></div>
+  </div>
+
   <div class="card"><small>Emparejado con: <span id="pc"></span> · <a href="#" id="unpair" style="color:var(--mut)">cambiar</a> · <a href="#" id="openKnown" style="color:var(--mut)">clientes conocidos (<span id="kCount">0</span>)</a></small></div>
 
   <a href="buscar.html" style="display:block;text-align:center;margin-top:12px;padding:14px;border-radius:12px;background:var(--card);color:var(--ink);font-weight:600;text-decoration:none">🔎 Buscar paquetes perdidos</a>
@@ -100,7 +118,7 @@ small{color:var(--mut)}
 <script>
 {
 const $ = id => document.getElementById(id);
-const st = (t, cls) => { $('st').textContent = t; $('st').className = 'status ' + (cls || ''); };
+const st = (t, cls) => { $('st').textContent = t; $('st').className = 'status ' + (cls || ''); const p = $('padSt'); if (p) { p.textContent = t; p.className = 'padSt ' + (cls || ''); } };
 let code = ''; try { code = localStorage.getItem('cls_code') || ''; } catch (e) {}
 let worker = null, last = null;
 let known = []; try { known = JSON.parse(localStorage.getItem('cls_known') || '[]'); } catch (e) {}
@@ -410,6 +428,38 @@ function readBarcodesJS(canvas) {
   return [...out];
 }
 
+// ===== Teclado del peso =====
+let padDismissed = false;
+function padSync() {
+  $('padW').textContent = $('wt').value || '0';
+  const sup = $('sup').value ? $('sup').options[$('sup').selectedIndex].text : '';
+  $('padInfo').textContent = [sup, $('trk').value, $('nm').value || $('nm').placeholder].filter(Boolean).join(' · ');
+}
+function padShow() {
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  $('pad').classList.remove('hidden'); document.body.classList.add('padOpen'); padSync();
+}
+function padHide() { $('pad').classList.add('hidden'); document.body.classList.remove('padOpen'); }
+for (const k of ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫']) {
+  const b = document.createElement('button'); b.type = 'button'; b.textContent = k;
+  b.onclick = () => {
+    let w = $('wt').value;
+    if (k === '⌫') w = w.slice(0, -1);
+    else if (k === '.') { if (!w.includes('.')) w = (w || '0') + '.'; }
+    else if (w.replace('.', '').length < 5) w = (w === '0' ? '' : w) + k;
+    $('wt').value = w; padSync();
+  };
+  $('keys').appendChild(b);
+}
+$('wt').addEventListener('input', padSync);
+$('nm').addEventListener('input', padSync);
+$('trk').addEventListener('input', padSync);
+$('padSend').onclick = () => $('send').onclick();
+$('padAgain').onclick = () => $('again').onclick();
+$('padEdit').onclick = () => { padDismissed = true; padHide(); $('res').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+// si tocas algún campo para escribir con el teclado del iPhone, se quita el teclado de números
+$('res').addEventListener('focusin', e => { if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') { padDismissed = true; padHide(); } });
+
 let scanId = 0, group = '';
 function drawGroups() {
   $('grp').innerHTML = '';
@@ -465,7 +515,7 @@ function fill(r, keepName) {
 $('shot').onclick = async () => {
   const v = $('v'); if (!v.videoWidth) return;
   const id = ++scanId;
-  paused = true;
+  paused = true; padDismissed = false; padHide();
   $('res').classList.add('hidden');
   const c = grab(4000);
   st('Leyendo códigos de barras…');
@@ -484,7 +534,7 @@ $('shot').onclick = async () => {
   group = ''; drawGroups(); fis = false; $('fdesc').value = ''; drawFis();
   $('notes').textContent = '';
   $('res').classList.remove('hidden');
-  if (last.tracking) $('wt').focus();
+  if (last.tracking) padShow();
   st('Escribe el peso. Leyendo el nombre…');
   let text = await ocr;
   if (id !== scanId) return;
@@ -536,9 +586,10 @@ $('shot').onclick = async () => {
   if (trkEdited) $('trk').value = trkNow;
   $('nm').placeholder = '';
   $('notes').textContent = last.notes.join(' · ');
+  if (last.tracking && !padDismissed) padShow(); else padSync();
   st(last.needsReview ? 'Revisa los datos y escribe el peso.' : 'Todo leído. Escribe el peso y toca Enviar.', last.needsReview ? 'warn' : 'good');
 };
-function resetScan() { scanId++; seen.clear(); paused = false; holdSince = 0; $('live').textContent = 'Buscando código de barras…'; $('live').className = 'live'; $('live').style.background = ''; document.querySelector('.cam .frame').classList.remove('ok'); }
+function resetScan() { padHide(); scanId++; seen.clear(); paused = false; holdSince = 0; $('live').textContent = 'Buscando código de barras…'; $('live').className = 'live'; $('live').style.background = ''; document.querySelector('.cam .frame').classList.remove('ok'); }
 // Repetir: deja volver a escanear el mismo paquete
 $('again').onclick = () => { $('res').classList.add('hidden'); lastAutoTrk = ''; resetScan(); st(auto ? 'Apunta a la etiqueta; escanea sola.' : 'Apunta y toca Escanear.'); };
 
@@ -565,7 +616,7 @@ $('send').onclick = async () => {
   // Sin grupo se envía igual: la PC lo pone según el cliente, y si no lo sabe no publica
   const noGroup = !msg.description;
   if (g !== group) { group = g; drawGroups(); }
-  if (!/^\d+(\.\d+)?$/.test(msg.weight)) { st('Escribe el peso.', 'err'); $('wt').focus(); return; }
+  if (!/^\d+(\.\d+)?$/.test(msg.weight)) { st('Escribe el peso.', 'err'); if ($('pad').classList.contains('hidden')) $('wt').focus(); return; }
   $('send').disabled = true;
   try {
     const r = await fetch('https://ntfy.sh/cls-' + code, { method: 'POST', body: JSON.stringify(msg) });
