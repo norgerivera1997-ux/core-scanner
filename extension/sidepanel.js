@@ -194,6 +194,40 @@ async function watchPending() {
   }
 }
 
+// ---- Paquetes publicados a mano en Core Hub (sin el escáner) ----
+// aprende.js los manda al publicarse; aquí se saca el grupo y se suben a la base de datos compartida.
+let recentFills = []; // trackings que llenó la extensión (esos ya se aprenden por el camino del escáner)
+let manualBusy = false;
+async function processManual() {
+  if (manualBusy || !listKey) return;
+  manualBusy = true;
+  try {
+    const { manualLearn = [] } = await chrome.storage.local.get('manualLearn');
+    if (!manualLearn.length) return;
+    const names = [];
+    for (const it of manualLearn) {
+      const tr = String(it.tr || '').trim();
+      if (tr && (recentFills.includes(tr) || (pending && pending.tracking === tr))) continue;
+      const n = cleanClient(it.name) || String(it.name || '').trim(), k = n.toLowerCase();
+      if (!it.id || n.split(' ').length < 2 || /^(Orion Services|Steffie Mando)$/i.test(n)) continue;
+      // FIS / FT: la descripción cambia en cada paquete, no se aprende
+      const fis = knownFis.has(k) || /(^|\s)(F[I1]S|FT)(\s|$)/i.test(it.name || '');
+      const d = fis ? '' : String(it.d || '').trim();
+      const g = groupFor(k) || (fis ? 'PBM' : DESC_GROUP(d));
+      // ya lo sabemos igualito: no hace falta volver a subirlo
+      const old = CLSData.lookup(shared, n);
+      if (old && String(old.id) === String(it.id) && (old.g || '') === g && (old.d || '') === d && (!g || shared.g[k] === g)) continue;
+      await learnShared({ l: n, n, cn: it.name, id: String(it.id), g, d });
+      names.push(n);
+    }
+    const done = new Set(manualLearn.map(x => x.key));
+    const now = (await chrome.storage.local.get('manualLearn')).manualLearn || [];
+    await chrome.storage.local.set({ manualLearn: now.filter(x => !done.has(x.key)) });
+    if (names.length) renderShared('Aprendido a mano ✓ ' + names.slice(-3).join(', '));
+  } catch (x) {} finally { manualBusy = false; }
+}
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.manualLearn) processManual(); });
+
 function setSyncing(on) {
   syncing = on;
   $('clstop').style.display = on ? '' : 'none';
@@ -325,6 +359,7 @@ async function init() {
   const autoSync = () => { if (!clientRows.length || Date.now() - clientsAt > 24 * 3600e3) syncClients(false); else renderClients(); };
   setTimeout(autoSync, 3000); setInterval(autoSync, 10 * 60e3);
   loadShared(); setInterval(loadShared, 5 * 60e3);
+  setTimeout(processManual, 5000);
 }
 
 $('osave').onclick = async () => {
@@ -582,6 +617,7 @@ async function fill(tab, scan, chosen) {
     scan.weight = /^(PBM|JALEX)$/.test(exactG) ? String(Math.ceil(Math.round(rawW * 1000) / 1000)) : String(scan.weightRaw).trim();
   }
 
+  if (scan.tracking) recentFills = recentFills.concat(String(scan.tracking).trim()).slice(-100);
   const [{ result: outcome }] = await chrome.scripting.executeScript({
     target: { tabId: tab.id }, world: 'MAIN',
     args: [cust, scan, desc, fisPkg, descFallback],
