@@ -167,7 +167,7 @@ body.weighOk .scaleBox{box-shadow:0 0 0 2000px rgba(0,120,50,.35)}
     <div class="row"><button type="button" id="padAgain">Repetir</button><button type="button" id="padEdit">✎ Editar</button><button type="button" class="main" id="padSend">Enviar</button></div>
   </div>
 
-  <div class="card"><small>Emparejado con: <span id="pc"></span> · <a href="#" id="unpair" style="color:var(--mut)">cambiar</a> · <a href="#" id="openKnown" style="color:var(--mut)">clientes conocidos (<span id="kCount">0</span>)</a></small></div>
+  <div class="card"><small>Emparejado con: <span id="pc"></span> · <a href="#" id="unpair" style="color:var(--mut)">cambiar</a> · <a href="#" id="openKnown" style="color:var(--mut)">clientes conocidos (<span id="kCount">0</span>)</a> · <a href="#" id="scaleShare" style="color:var(--mut)">📤 fotos de báscula (<span id="scaleN">0</span>)</a></small></div>
 
   <a href="buscar.html" style="display:block;text-align:center;margin-top:12px;padding:14px;border-radius:12px;background:var(--card);color:var(--ink);font-weight:600;text-decoration:none">🔎 Buscar paquetes perdidos</a>
 
@@ -190,7 +190,7 @@ body.weighOk .scaleBox{box-shadow:0 0 0 2000px rgba(0,120,50,.35)}
 <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js"></script>
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="parser.js?v=idbox1"></script>
+<script src="parser.js?v=scalefotos1"></script>
 <script src="datos.js?v=datos1"></script>
 <script src="bascula.js?v=b4"></script>
 <script src="voz.js?v=v4"></script>
@@ -1005,6 +1005,7 @@ $('send').onclick = async () => {
     const r = await fetch('https://ntfy.sh/cls-' + code, { method: 'POST', body: JSON.stringify(msg) });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     learnName(msg.search);
+    scaleRecord(msg.weightRaw);
     lastAutoAt = Date.now();
     st((mode === 'ocean' ? '🚢 Ocean · ' + dims.join('×') + ' · ' : '') + (vd ? vd + ' · ' : '') + (noGroup ? 'Enviado ✓ (sin grupo: la PC lo pone según el cliente)' : 'Enviado a la PC ✓') + ' · ' + msg.weight + ' lbs' + (msg.weight !== msg.weightRaw ? ' (báscula ' + msg.weightRaw + ')' : ''), 'good'); $('res').classList.add('hidden'); resetScan();
   } catch (e) { st('No se pudo enviar: ' + e.message, 'err'); }
@@ -1076,7 +1077,7 @@ function scaleBanner(big, small, ok) {
 }
 function scaleLive(t, cls) { const l = $('live'); l.innerHTML = esc(t); l.className = 'live' + (cls ? ' ' + cls : ''); l.style.background = ''; }
 function scaleStart() {
-  scaleActive = true; scaleLocked = ''; scaleSeen = []; cancelAutoSend();
+  scaleActive = true; scaleLocked = ''; scaleSeen = []; lastSnap = null; scaleMissSnap = null; cancelAutoSend();
   // la luz de la linterna rebota en la pantalla de la báscula y tapa los números: se apaga solo
   // mientras se lee la báscula y se vuelve a prender después
   if (torchOn) { torchForScale = true; setTorch(false, true); }
@@ -1136,6 +1137,7 @@ async function scaleLoop() {
         const t = $('scaleTest'); t.height = 40; t.width = Math.round(40 * c.width / c.height); t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
         const w = readScale(c);
         if (!scaleActive) break;
+        scaleSnap(c, w);
         // tiene que leer el MISMO número 3 veces seguidas (sin ninguna lectura distinta en medio)
         // antes de aceptarlo; así una foto mal leída nunca se manda (ej. 2.80 → 2.1)
         if (w) {
@@ -1154,7 +1156,7 @@ async function scaleLoop() {
   scaleLooping = false;
 }
 function scaleLock(w) {
-  scaleLocked = w;
+  scaleLocked = w; if (lastSnap) lastSnap.locked = w;
   scaleDec = decOf(w); try { localStorage.setItem('cls_scale_dec', String(scaleDec)); } catch (e) {}
   $('wt').value = w; padSync();
   $('scaleBox').classList.add('ok');
@@ -1212,7 +1214,48 @@ document.querySelector('.cam').addEventListener('click', () => {
   $('res').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }, true);
 $('res').addEventListener('click', () => { if (scaleTimer) { scaleStop(); st('Envío cancelado. Revisa los datos y toca Enviar.', 'warn'); } }, true);
-$('scaleManual').onclick = e => { e.stopPropagation(); scaleStop(); padShow(); };
+$('scaleManual').onclick = e => { e.stopPropagation(); scaleMiss(); scaleStop(); padShow(); };
+
+// ===== Fotos de la báscula para mejorar el lector =====
+// Cuando la báscula no se lee bien (tocas "Escribir a mano", o el peso leído se cambia antes de enviar),
+// se guarda la foto del recuadro con lo que leyó y el peso correcto. Luego se mandan con "📤 fotos de báscula".
+let lastSnap = null, scaleMissSnap = null, snapAt = 0;
+function scaleSnap(c, w) {
+  const now = Date.now();
+  if (w || !lastSnap || now - snapAt > 700) { // no hace falta guardar todas: una cada ~0.7 s, o cuando lee algo
+    try { lastSnap = { img: c.toDataURL('image/jpeg', 0.8), read: w || (lastSnap && lastSnap.read) || '', at: now }; snapAt = now; } catch (e) {}
+  }
+}
+function scaleMiss() { if (lastSnap) scaleMissSnap = Object.assign({}, lastSnap); }
+function scaleSamples() { try { return JSON.parse(localStorage.getItem('cls_scale_samples') || '[]'); } catch (e) { return []; } }
+function drawScaleN() { $('scaleN').textContent = scaleSamples().length; }
+// al enviar: si la báscula no se leyó o se leyó otro número, se guarda la foto con el peso correcto
+function scaleRecord(correct) {
+  let snap = scaleMissSnap;
+  if (!snap && lastSnap && lastSnap.locked && lastSnap.locked !== correct) snap = lastSnap; // leyó un número y lo corregiste
+  scaleMissSnap = null; lastSnap = null;
+  if (!snap || !correct) return;
+  const list = scaleSamples();
+  list.push({ img: snap.img, read: snap.locked || snap.read || '', ok: correct, at: Date.now() });
+  while (list.length) { try { localStorage.setItem('cls_scale_samples', JSON.stringify(list.slice(-25))); break; } catch (e) { list.shift(); } }
+  drawScaleN();
+}
+$('scaleShare').onclick = async e => {
+  e.preventDefault();
+  const list = scaleSamples();
+  if (!list.length) { st('Todavía no hay fotos de la báscula. Se guardan solas cuando la báscula no se lee bien.', 'warn'); return; }
+  const files = await Promise.all(list.map(async (x, i) => {
+    const b = await (await fetch(x.img)).blob();
+    const n = `bascula_${i + 1}_correcto-${x.ok}_leyo-${x.read || 'nada'}.jpg`;
+    return new File([b], n, { type: 'image/jpeg' });
+  }));
+  try {
+    if (navigator.canShare && navigator.canShare({ files })) await navigator.share({ files, title: 'Fotos de la báscula' });
+    else for (const f of files) { const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); }
+    if (confirm('¿Ya las mandaste? Si dices que sí, se borran del teléfono.')) { localStorage.removeItem('cls_scale_samples'); drawScaleN(); }
+  } catch (x) {}
+};
+drawScaleN();
 
 // ===== Aéreo / Ocean y voz en inglés =====
 // Aéreo: igual que antes. La voz viene APAGADA cada vez que se abre la app; se prende con el botón "🎤 Voz".
