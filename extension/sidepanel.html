@@ -43,7 +43,13 @@ button.sec{background:#2c3b4a;color:#eef3f7}
   <input id="lkey" type="password" autocomplete="off" placeholder="Clave" style="width:100%;box-sizing:border-box;margin-top:6px;padding:6px;border-radius:6px;border:1px solid #2c3b4a;background:#0c131a;color:#eef3f7;font:inherit">
   <button id="lksave">Guardar clave</button> <span id="lkmsg" class="ok"></span>
 </details>
+<details class="card" id="dcard"><summary><b>Base de datos compartida</b> <span id="dst" class="mut"></span></summary>
+  <div class="mut">Cuando corriges el cliente en Core Hub y publicas, la extensión guarda el cliente, su grupo y la descripción en tu GitHub (cifrado con la clave de la lista). Todas las computadoras y los teléfonos aprenden de ahí. El token se pone una sola vez en una computadora; las demás lo sacan solas.</div>
+  <input id="dtok" type="password" autocomplete="off" placeholder="Token de GitHub (github_pat_…)" style="width:100%;box-sizing:border-box;margin-top:6px;padding:6px;border-radius:6px;border:1px solid #2c3b4a;background:#0c131a;color:#eef3f7;font:inherit">
+  <button id="dsave">Guardar token</button> <span id="dmsg"></span>
+</details>
 <div class="card"><button class="sec" id="newcode">Generar código nuevo</button></div>
 <script src="parser.js"></script>
+<script src="datos.js"></script>
 <script src="sidepanel.js"></script>
 </body></html>

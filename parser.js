@@ -621,9 +621,12 @@
     X.memo.set(w, r);
     return r;
   }
+  // un índice por lista (clientes conocidos y nombres aprendidos), para no rehacerlo en cada lectura
+  const kIdx = new WeakMap();
   function getIndex(known) {
-    if (!kIndex || kIndex.src !== known || kIndex.len !== known.length) kIndex = buildIndex(known);
-    return kIndex;
+    let x = kIdx.get(known);
+    if (!x || x.len !== known.length) { x = buildIndex(known); kIdx.set(known, x); }
+    return x;
   }
   // ---------- Nombres pegados ----------
   // "CINDYAKHELLAWAN" → "CINDYA KHELLAWAN", "PBMAIRJUANPEREZ" → "PBM AIR JUAN PEREZ".
@@ -748,8 +751,22 @@
       if (options.length) { nm.search = options[0]; nm.name = nm.search; }
       else { nm.search = bestWord(nm.search) || nm.search; unsure = true; }
     }
+    // lo que se leyó en la etiqueta, antes de corregirlo con las listas (para aprender las correcciones)
+    const readName = unsure ? '' : stripGroups(nm.search || '');
+    // Corrección aprendida (base de datos compartida): "en la etiqueta se lee así → en Core Hub es este cliente".
+    // opts.aliases = [{ l: nombre como sale en la etiqueta, n: cliente en Core Hub, g: grupo }]
+    let aliasHit = null;
+    if (opts.aliases && opts.aliases.length && nm.search !== 'CoreONE') {
+      if (!opts.aliases._labels) Object.defineProperty(opts.aliases, '_labels', { value: opts.aliases.map(a => a.l) });
+      const am = matchKnown(nameText, opts.aliases._labels);
+      if (am.length && am[0].all && (!am[1] || !am[1].all || am[1].dist > am[0].dist)) aliasHit = opts.aliases.find(a => a.l === am[0].name) || null;
+    }
     // Cliente conocido: gana si coincide claramente
-    const kn = nm.search === 'CoreONE' ? [] : matchKnown(nameText, opts.known);
+    const kn = nm.search === 'CoreONE' || aliasHit ? [] : matchKnown(nameText, opts.known);
+    if (aliasHit) {
+      nm.search = aliasHit.n; nm.name = aliasHit.n; unsure = false; knownHit = true;
+      if (aliasHit.g) nm.group = aliasHit.g;
+    }
     if (kn.length) {
       const top = kn[0], second = kn[1];
       const clear = top.all && (!second || !second.all || second.dist > top.dist);
@@ -815,7 +832,7 @@
     const candidates = codes.filter(c => c !== tr.tracking && c.length >= 8 && c.length <= 40);
     return {
       supplier: tr.supplier, supplierId: SUPPLIERS[tr.supplier] || null,
-      tracking: tr.tracking, name: nm.name, search: nm.search, group: nm.group,
+      tracking: tr.tracking, name: nm.name, search: nm.search, group: nm.group, readName, learned: !!aliasHit,
       fis, fisTag, msGroup: !!nm.ms, fallbackClient: nm.ms ? MS_CLIENT : '',
       needsReview: notes.length > 0, notes, codes, candidates,
       nameWords: unsure ? nameWords(nm.name) : [], nameUnsure: unsure,

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Core Logistic Scanner",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Recibe los escaneos del iPhone y llena el formulario Received For de Core Hub.",
   "permissions": [
     "sidePanel",
@@ -11,7 +11,9 @@
   ],
   "host_permissions": [
     "https://corehub.biz/*",
-    "https://ntfy.sh/*"
+    "https://ntfy.sh/*",
+    "https://api.github.com/*",
+    "https://raw.githubusercontent.com/*"
   ],
   "background": {
     "service_worker": "background.js"

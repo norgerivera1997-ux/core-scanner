@@ -105,6 +105,95 @@ $('madd').onclick = async () => {
   say('Agregado ✓', 'ok');
 };
 $('mname').onkeydown = e => { if (e.key === 'Enter') $('madd').click(); };
+// ---- Base de datos compartida (GitHub, cifrada con la clave de la lista) ----
+let shared = { e: {}, g: {} }, ghToken = '', toUpload = [], sharedAliases = [], pending = null;
+const groupFor = k => (k && (knownGroups[k] || learned[k] || shared.g[k])) || '';
+function renderShared(msg, cls) {
+  const n = Object.keys(shared.e || {}).length;
+  $('dst').textContent = !listKey ? '(falta la clave)' : ghToken ? `✓ ${n} aprendidos${toUpload.length ? ' · ' + toUpload.length + ' por subir' : ''}` : `(falta el token) · ${n} aprendidos`;
+  $('dst').className = listKey && ghToken ? 'ok' : 'warn';
+  if (msg) { $('dmsg').innerHTML = `<span class="${cls || 'ok'}">${esc(msg)}</span>`; setTimeout(() => $('dmsg').textContent = '', 4000); }
+}
+function setShared(d) { shared = d || { e: {}, g: {} }; sharedAliases = CLSData.aliases(shared); renderShared(); }
+async function loadShared() {
+  if (!listKey) return renderShared();
+  try { setShared(await CLSData.load(listKey)); } catch (x) { renderShared(); }
+  if (!ghToken) { try { ghToken = await CLSData.getToken(listKey); if (ghToken) await chrome.storage.local.set({ ghToken }); } catch (x) {} }
+  renderShared(); flushShared();
+}
+let flushing = false;
+async function flushShared() {
+  if (flushing || !listKey || !ghToken || !toUpload.length) return;
+  flushing = true;
+  try {
+    while (toUpload.length) {
+      setShared(await CLSData.add(toUpload[0], listKey, ghToken));
+      toUpload.shift(); await chrome.storage.local.set({ toUpload });
+    }
+  } catch (x) { renderShared('No pude guardar en GitHub: ' + x.message, 'err'); }
+  finally { flushing = false; renderShared(); }
+}
+// item: { l: nombre como se leyó en la etiqueta, n: cliente limpio, cn: como sale en Core Hub, id, g, d }
+async function learnShared(item) {
+  if (!item || !item.n) return;
+  toUpload.push(Object.assign({ at: Date.now() }, item)); await chrome.storage.local.set({ toUpload });
+  // ya se usa en esta computadora aunque todavía no se haya subido
+  const k = CLSData.norm(item.l);
+  if (item.g) shared.g[item.n.toLowerCase()] = item.g;
+  if (k && k.split(' ').length >= 2) { shared.e[k] = { l: item.l, n: item.n, cn: item.cn, id: item.id, g: item.g, d: item.d }; sharedAliases = CLSData.aliases(shared); }
+  renderShared(); flushShared();
+}
+// Corrección aprendida para lo que leyó el teléfono
+function fromShared(scan) {
+  const labels = [scan.readName, scan.fullName].filter(Boolean);
+  for (const l of labels) { const e = CLSData.lookup(shared, l); if (e) return e; }
+  if (!sharedAliases.length || !labels.length) return null;
+  const kn = CLS.matchKnown(labels.join('\n'), sharedAliases.map(a => a.l));
+  if (!kn.length || !kn[0].all || (kn[1] && kn[1].all && kn[1].dist <= kn[0].dist)) return null;
+  return CLSData.lookup(shared, kn[0].name);
+}
+const DESC_GROUP = d => /general\s*cargo/i.test(d || '') ? 'PBM' : '';
+// grupo para guardar: el de las listas; si no, por la descripción; si no, el que mandó el teléfono
+function groupToLearn(cust, scan, desc) {
+  const k = cleanClient(cust.name).toLowerCase();
+  const g = groupFor(k) || DESC_GROUP(desc);
+  if (g) return g;
+  const sent = String(scan.group || '').toUpperCase().replace('JLX', 'JALEX');
+  if (!/^(PBM|DSR|GEO|JALEX)$/.test(sent)) return '';
+  // si la descripción dice Personal Effects, el grupo no puede ser PBM
+  return /personal\s*effects/i.test(desc || '') && sent === 'PBM' ? '' : sent;
+}
+function learnChoice(scan, cust, desc) {
+  if (!cust || !cust.id || !cust.name) return;
+  if (/^(Orion Services|Steffie Mando)$/i.test(cleanClient(cust.name))) return;
+  learnShared({ l: scan.readName || '', n: cleanClient(cust.name) || cust.name, cn: cust.name, id: String(cust.id), g: groupToLearn(cust, scan, desc), d: desc || '' });
+}
+// Después del botón naranja (o si falta algo), se mira qué cliente pusiste en Core Hub hasta que publiques
+async function watchPending() {
+  if (!pending) return;
+  const p = pending;
+  if (Date.now() - p.at > 20 * 60e3) { pending = null; return; }
+  let st = null;
+  try {
+    [{ result: st }] = await chrome.scripting.executeScript({
+      target: { tabId: p.tabId }, world: 'MAIN',
+      func: () => {
+        const u = document.getElementById('user_id'), o = u && u.selectedOptions && u.selectedOptions[0];
+        const tr = document.querySelector('[name="boxes[0][tracking]"]'), de = document.querySelector('[name="boxes[0][detail]"]');
+        let d = de ? (de.tagName === 'SELECT' ? (de.selectedOptions[0] ? de.selectedOptions[0].text : '') : de.value) : '';
+        return { id: u ? u.value : '', name: o ? o.text : '', tr: tr ? tr.value : '', d: String(d || '').trim() };
+      }
+    });
+  } catch (x) { st = null; }
+  if (st && st.tr === p.tracking) { if (st.id && st.name) p.cust = { id: st.id, name: st.name }; if (st.d) p.desc = st.d; return; }
+  // el formulario ya no tiene este paquete (se publicó): guardar lo que elegiste
+  pending = null;
+  if (p.cust && String(p.cust.id) !== String(p.autoId || '')) {
+    learnChoice(p.scan, p.cust, p.desc);
+    $('cur').insertAdjacentHTML('beforeend', `<br><span class="ok">Aprendido ✓ ${esc(cleanClient(p.cust.name))}</span>`);
+  }
+}
+
 function setSyncing(on) {
   syncing = on;
   $('clstop').style.display = on ? '' : 'none';
@@ -216,7 +305,8 @@ function newCode() {
 }
 
 async function init() {
-  const s = await chrome.storage.local.get(['listKey', 'code', 'queue', 'printerOk', 'printerName', 'orion', 'clientRows', 'clientsAt', 'learned', 'manual']);
+  const s = await chrome.storage.local.get(['listKey', 'code', 'queue', 'printerOk', 'printerName', 'orion', 'clientRows', 'clientsAt', 'learned', 'manual', 'ghToken', 'toUpload']);
+  ghToken = s.ghToken || ''; toUpload = s.toUpload || [];
   listKey = s.listKey || ''; renderKey();
   learned = s.learned || {}; manual = s.manual || []; renderManual();
   clientRows = s.clientRows || []; clientsAt = s.clientsAt || 0; buildKnown(); renderClients();
@@ -234,6 +324,7 @@ async function init() {
   // lista de clientes: completa si no hay, y cada 24 h los clientes nuevos
   const autoSync = () => { if (!clientRows.length || Date.now() - clientsAt > 24 * 3600e3) syncClients(false); else renderClients(); };
   setTimeout(autoSync, 3000); setInterval(autoSync, 10 * 60e3);
+  loadShared(); setInterval(loadShared, 5 * 60e3);
 }
 
 $('osave').onclick = async () => {
@@ -256,6 +347,7 @@ function connect() {
       if (scan.type === 'needKey') { sendKey(); return; }
       if (!scan.tracking) return;
       if (queue.some(q => q.tracking === scan.tracking && !/^(delivery|drop off|dropped off) by /i.test(scan.tracking))) return;
+      if (!scan.readName) scan.readName = scan.fullName || '';
       queue.push(scan); save(); renderQueue();
     } catch (x) {}
   };
@@ -273,7 +365,7 @@ async function sendKey() {
 }
 $('lksave').onclick = async () => {
   listKey = $('lkey').value.trim(); $('lkey').value = '';
-  await chrome.storage.local.set({ listKey }); renderKey(); sendKey();
+  await chrome.storage.local.set({ listKey }); renderKey(); sendKey(); loadShared();
   $('lkmsg').textContent = listKey ? 'Guardada ✓' : 'Borrada'; setTimeout(() => $('lkmsg').textContent = '', 2000);
 };
 function renderQueue() {
@@ -328,7 +420,9 @@ async function testPrint() {
 
 // Cada 1.5 s: si hay algo en cola y el formulario está vacío, lo llena.
 async function tick() {
+  if (!busy && pending) { busy = true; try { await watchPending(); } finally { busy = false; } }
   if (busy || waiting || !queue.length) return;
+  if (pending) return; // espera a que publiques el anterior
   if (!printerOk) { $('cur').innerHTML = '<span class="warn">Antes de empezar, confirma la impresora (arriba).</span>'; return; }
   const tab = await formTab();
   if (!tab) { $('cur').innerHTML = '<span class="warn">Abre Core Hub en "Received For" para llenar el siguiente paquete.</span>'; return; }
@@ -403,6 +497,7 @@ function showPicker(tab, scan, list, msg) {
   $('pick').onclick = e => {
     const i = e.target.dataset.i; if (i === undefined || busy) return;
     waiting = false; busy = true;
+    if (i !== 'none') scan.pickedByHand = true;
     fill(tab, scan, i === 'none' ? null : list[+i])
       .catch(x => { $('cur').innerHTML = `<span class="err">Error: ${esc(x.message)}</span>`; })
       .finally(() => { busy = false; });
@@ -416,7 +511,7 @@ function askGroup(tab, scan, cust, ckey) {
     + ` <button class="sec" data-g="">Lo pongo yo en Core Hub</button>`;
   $('pick').onclick = async e => {
     const g = e.target.dataset.g; if (g === undefined || busy) return;
-    if (g) { if (ckey) { learned[ckey] = g; await chrome.storage.local.set({ learned }); renderClients(); } scan.listGroup = g; }
+    if (g) { if (ckey) { learned[ckey] = g; await chrome.storage.local.set({ learned }); renderClients(); learnShared({ l: '', n: cleanClient(cust.name), g }); } scan.listGroup = g; }
     else scan.skipAsk = true;
     waiting = false; busy = true;
     fill(tab, scan, cust).catch(x => { $('cur').innerHTML = `<span class="err">Error: ${esc(x.message)}</span>`; }).finally(() => { busy = false; });
@@ -436,6 +531,13 @@ async function fill(tab, scan, chosen) {
       cust = await findNamed(tab, ORION_CUSTOMER); forced = 'PE';
       if (!cust) return showPicker(tab, scan, [], `<span class="err">No encontré "${ORION_CUSTOMER}" en Core Hub.</span>`);
     } else {
+      // primero lo aprendido (correcciones hechas antes en cualquier computadora)
+      const sh = fromShared(scan);
+      if (sh && sh.id) { cust = { id: sh.id, name: sh.cn || sh.n }; if (sh.g) scan.listGroup = sh.g; scan.fromShared = true; }
+    }
+  }
+  if (cust === undefined) {
+    {
       // nombre y grupo según la lista de clientes de Core Hub
       const hit = fromList(scan);
       if (hit) { scan.search = hit.name; if (hit.group) scan.listGroup = hit.group; if (hit.fis) scan.listFis = true; }
@@ -455,7 +557,7 @@ async function fill(tab, scan, chosen) {
   if (cust && cust.name && cust.name.toUpperCase().includes('STEFFIE')) forced = forced || 'PBM';
   // Grupo del cliente: el de la lista (según su agente) o el que se aprendió escaneando
   const ckey = cust && cust.name ? cleanClient(cust.name).toLowerCase() : '';
-  const known = (ckey && (knownGroups[ckey] || learned[ckey])) || scan.listGroup || '';
+  const known = groupFor(ckey) || scan.listGroup || '';
   // Aprender: cliente sin grupo en la lista + el teléfono mandó el grupo → se guarda para la próxima
   const sentG = String(scan.group || '').toUpperCase().replace('JLX', 'JALEX');
   if (ckey && !knownGroups[ckey] && /^(PBM|DSR|GEO|JALEX)$/.test(sentG) && learned[ckey] !== sentG && !forced) {
@@ -588,6 +690,11 @@ async function fill(tab, scan, chosen) {
     }
   });
   queue.shift(); save(); renderQueue();
+  // Aprender: elegiste el cliente de la lista → se guarda ya; si lo vas a poner o cambiar en Core Hub,
+  // se mira qué cliente queda cuando publicas (botón naranja, falta peso, falta descripción…)
+  if (scan.pickedByHand && cust) learnChoice(scan, cust, desc);
+  if (outcome !== 'published') pending = { tabId: tab.id, tracking: scan.tracking, scan, autoId: cust ? (scan.pickedByHand ? '' : String(cust.id)) : '', cust: cust ? { id: cust.id, name: cust.name } : null, desc, at: Date.now() };
+  if (pending && scan.pickedByHand) pending.autoId = String(cust.id); // ya se aprendió; solo si lo cambias en Core Hub
   const msg = {
     published: 'Publicado. Imprimiendo…',
     weight: 'Escribe el peso y dale a Publish.',
@@ -597,5 +704,17 @@ async function fill(tab, scan, chosen) {
   }[outcome] || 'Revisa y dale a Publish.';
   $('cur').innerHTML = `<span class="ok">Listo:</span> ${esc(cust ? cust.name : '(sin cliente)')} · ${esc(scan.supplier)} · ${esc(scan.tracking)}${scan.mode === 'ocean' ? ' · 🚢 Ocean ' + esc((scan.dims || []).join('×')) : ''}${scan.weight ? ' · ' + esc(scan.weight) + ' lbs' : ''}${desc ? ' · ' + esc(desc) : ''}<br>${msg}`;
 }
+
+$('dsave').onclick = async () => {
+  const t = $('dtok').value.trim();
+  if (!listKey) return renderShared('Primero pon la clave de la lista de clientes.', 'warn');
+  if (!t) return renderShared('Pega el token.', 'warn');
+  renderShared('Probando el token…', 'mut');
+  try {
+    await CLSData.saveToken(t, listKey);
+    ghToken = t; $('dtok').value = ''; await chrome.storage.local.set({ ghToken });
+    renderShared('Token guardado ✓ Las demás computadoras lo usarán solas.'); loadShared();
+  } catch (x) { renderShared(x.message, 'err'); }
+};
 
 init();

@@ -183,7 +183,8 @@ body.weighOk .scaleBox{box-shadow:0 0 0 2000px rgba(0,120,50,.35)}
 <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js"></script>
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="parser.js?v=tempes1"></script>
+<script src="parser.js?v=datos1"></script>
+<script src="datos.js?v=datos1"></script>
 <script src="bascula.js?v=b4"></script>
 <script src="voz.js?v=v4"></script>
 <script>
@@ -195,6 +196,22 @@ let worker = null, last = null;
 let known = []; try { known = JSON.parse(localStorage.getItem('cls_known') || '[]'); } catch (e) {}
 // grupo de cada cliente según su agente en Core Hub (nombre en minúsculas → PBM/DSR/GEO/JALEX)
 let kGroups = {}; try { kGroups = JSON.parse(localStorage.getItem('cls_known_grp') || '{}'); } catch (e) {}
+// Base de datos compartida (lo que se corrigió en las computadoras): correcciones de nombres y grupos
+let aliasList = []; try { aliasList = JSON.parse(localStorage.getItem('cls_alias') || '[]'); } catch (e) {}
+async function loadShared() {
+  let pw = ''; try { pw = localStorage.getItem('cls_list_pw') || ''; } catch (e) {}
+  if (!pw || !window.CLSData) return;
+  try {
+    const d = await CLSData.load(pw);
+    aliasList = CLSData.aliases(d);
+    for (const [k, g] of Object.entries(d.g || {})) kGroups[k] = g;
+    const have = new Set(known.map(k => k.toLowerCase()));
+    for (const a of aliasList) { if (a.g) kGroups[a.n.toLowerCase()] = a.g; if (!have.has(a.n.toLowerCase())) known.push(a.n); }
+    saveKnown();
+    try { localStorage.setItem('cls_alias', JSON.stringify(aliasList)); localStorage.setItem('cls_known_grp', JSON.stringify(kGroups)); } catch (e) {}
+  } catch (e) {}
+}
+setInterval(() => loadShared(), 10 * 60e3);
 const groupOfName = n => kGroups[((CLS.stripGroups || (x => x))(String(n || '').replace(/\s+/g, ' ').trim())).toLowerCase()] || '';
 function saveKnown() {
   known = [...new Set(known.map(n => (CLS.stripGroups || (x => x))(n.replace(/\s+/g, ' ').trim())).filter(n => n.split(' ').length >= 2))].slice(-40000);
@@ -261,7 +278,7 @@ function merge(rT, rN) {
   return out;
 }
 function accResult() {
-  const opts = { known, groups: kGroups }, codes = [...acc.codes];
+  const opts = { known, groups: kGroups, aliases: aliasList }, codes = [...acc.codes];
   const rAll = CLS.parseLabel(codes, accText(), opts);
   const rT = acc.trk ? Object.assign({}, rAll, { supplier: acc.trk.supplier, supplierId: acc.trk.supplierId, tracking: acc.trk.tracking, notes: acc.trk.notes.filter(isTrkNote).concat(rAll.notes.filter(n => !isTrkNote(n))), candidates: codes.filter(c => c !== acc.trk.tracking && c.length >= 8 && c.length <= 40) }) : rAll;
   const rN = acc.name ? CLS.parseLabel(codes, acc.nameText, opts) : rAll;
@@ -307,7 +324,7 @@ function addTrkText(text) {
   if (n >= 2) lockTrk(r);
 }
 function addText(text) {
-  const opts = { known, groups: kGroups };
+  const opts = { known, groups: kGroups, aliases: aliasList };
   acc.texts.push(text); if (acc.texts.length > 6) acc.texts.shift();
   const r = CLS.parseLabel([...acc.codes], text, opts);
   // si en esta lectura sale el tracking del paquete que ya se envió, no es de este paquete
@@ -472,7 +489,7 @@ function show() {
   $('app').classList.toggle('hidden', !code);
   $('pc').textContent = code;
   $('kCount').textContent = known.length;
-  if (code) { startCam(); loadClientList(); }
+  if (code) { startCam(); loadClientList().then(loadShared); }
 }
 
 // ===== Lista de clientes incorporada =====
@@ -875,14 +892,14 @@ $('shot').onclick = async () => {
   if (id !== scanId) return;
   // Si el nombre no salió claro, probar la foto de lado y al revés, y quedarse con la mejor
   {
-    let r0 = CLS.parseLabel(codes, text, { known, groups: kGroups }), best = { sc: textScore(r0, text), text, turn, img: upright };
+    let r0 = CLS.parseLabel(codes, text, { known, groups: kGroups, aliases: aliasList }), best = { sc: textScore(r0, text), text, turn, img: upright };
     if (r0.nameScore < 2.5 && !r0.msGroup && r0.search !== 'CoreONE') {
       for (const extra of [90, 270, 180]) {
         st('Escribe el peso. Probando la etiqueta en otro ángulo…');
         const img = rotate(c, turn + extra);
         const t = await worker.recognize(prepForOCR(img), { rotateAuto: true }).then(r => r.data.text).catch(() => '');
         if (id !== scanId) return;
-        const rr = CLS.parseLabel(codes, t, { known, groups: kGroups }), sc = textScore(rr, t);
+        const rr = CLS.parseLabel(codes, t, { known, groups: kGroups, aliases: aliasList }), sc = textScore(rr, t);
         if (sc > best.sc) best = { sc, text: t, turn: turn + extra, img };
         if (rr.nameScore >= 2.5 && sc >= 3.5) break;
       }
@@ -890,7 +907,7 @@ $('shot').onclick = async () => {
     text = best.text; upright = best.img;
   }
   labelText = text + '\n' + accText();
-  let r = CLS.parseLabel(codes, text, { known, groups: kGroups });
+  let r = CLS.parseLabel(codes, text, { known, groups: kGroups, aliases: aliasList });
   // Si el nombre no salió claro, segunda lectura: foto en blanco y negro, más grande,
   // y en modo "texto suelto" (mejor para etiquetas con letras regadas)
   if (r.nameScore < 2.5 && !r.msGroup && r.search !== 'CoreONE') {
@@ -904,8 +921,8 @@ $('shot').onclick = async () => {
     if (id !== scanId) return;
     if (text2) {
       labelText += '\n' + text2;
-      const r2 = CLS.parseLabel(codes, text2, { known, groups: kGroups });
-      const both = CLS.parseLabel(codes, text + '\n' + text2, { known, groups: kGroups });
+      const r2 = CLS.parseLabel(codes, text2, { known, groups: kGroups, aliases: aliasList });
+      const both = CLS.parseLabel(codes, text + '\n' + text2, { known, groups: kGroups, aliases: aliasList });
       const pick = [r, r2, both].sort((a, b) => b.nameScore - a.nameScore)[0];
       // juntar las opciones de nombre de las dos lecturas
       const opts = [];
@@ -930,7 +947,7 @@ $('shot').onclick = async () => {
     }
   }
   if (acc.name) {
-    const an = CLS.parseLabel(codes, acc.nameText, { known, groups: kGroups });
+    const an = CLS.parseLabel(codes, acc.nameText, { known, groups: kGroups, aliases: aliasList });
     if (an.nameScore > r.nameScore || (acc.nameOk && !r.knownHit && an.nameScore >= r.nameScore)) r = merge(r, an);
   }
   const typed = $('nm').value.trim();
@@ -963,7 +980,7 @@ $('send').onclick = async () => {
   if (fis && !fisDesc) { st('Paquete FIS / FT: escribe la descripción antes de enviar.', 'err'); $('fdesc').focus(); return; }
   const description = fis ? fisDesc : vd ? vd : g === 'PBM' ? 'General Cargo' : ['DSR', 'GEO', 'JALEX'].includes(g) ? 'Personal Effects' : '';
   const msg = { v: 1, at: Date.now(), supplierId: sel.value, supplier: sel.options[sel.selectedIndex].text,
-    tracking: $('trk').value.trim(), search, fullName: last ? (CLS.stripGroups || (x => x))(last.name) : '', pickOnPC: !!(last && last.nameUnsure), group: g,
+    tracking: $('trk').value.trim(), search, fullName: last ? (CLS.stripGroups || (x => x))(last.name) : '', pickOnPC: !!(last && last.nameUnsure), group: g, readName: last ? (last.readName || '') : '',
     description, fis, cands: last ? [last.search, ...(last.nameOptions || [])].filter(Boolean).slice(0, 6) : [], msGroup: isMS, fallbackClient: last ? (last.fallbackClient || '') : '', weight: $('wt').value.trim().replace(',', '.'), codes: last ? last.codes : [],
     mode, dims: mode === 'ocean' ? dims : [], voiceDesc: vd };
   if (!msg.supplierId || !msg.tracking || !msg.search) { st('Falta el supplier, el tracking o el cliente.', 'err'); return; }
