@@ -58,15 +58,26 @@
     }));
     return r;
   }
+  // explica en palabras claras por qué GitHub dijo que no
+  async function why(r) {
+    let m = ''; try { m = (await r.json()).message || ''; } catch (e) {}
+    if (r.status === 401) return 'El token no sirve (está mal copiado, vencido o borrado). Crea uno nuevo y pégalo otra vez.';
+    if (r.status === 403) return 'El token no tiene permiso de escribir en ' + REPO + '. Al crearlo elige ese repo y "Contents: Read and write".';
+    if (r.status === 404) return 'El token no puede ver el repo ' + REPO + '. Al crearlo, en "Repository access" elige core-scanner-datos.';
+    return 'GitHub respondió ' + r.status + (m ? ': ' + m : '');
+  }
   async function getMeta(name, token) {
-    const r = await gh(name + '?ref=main&t=' + Date.now(), token, { cache: 'no-store' });
-    if (r.status === 404) return null;
-    if (r.status === 401 || r.status === 403) throw new Error('El token de GitHub no sirve o no tiene permiso para ' + REPO);
-    if (!r.ok) throw new Error('GitHub ' + r.status);
+    // primero se revisa que el token pueda ver el repo (si no, GitHub dice 404 aunque el repo exista)
+    const rr = await fetch('https://api.github.com/repos/' + REPO, { cache: 'no-store', headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' } });
+    if (!rr.ok) throw new Error(await why(rr));
+    const r = await gh(name + '?t=' + Date.now(), token, { cache: 'no-store' });
+    if (r.status === 404) return null;   // el archivo todavía no existe o el repo está vacío: es normal la primera vez
+    if (!r.ok) throw new Error(await why(r));
     return r.json();
   }
   async function put(name, token, obj, sha, msg) {
-    const body = { message: msg, content: utf8b64(JSON.stringify(obj)), branch: 'main' };
+    // sin "branch": así también funciona con el repo recién creado y vacío (GitHub crea la rama main sola)
+    const body = { message: msg, content: utf8b64(JSON.stringify(obj)) };
     if (sha) body.sha = sha;
     return gh(name, token, { method: 'PUT', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
   }
@@ -75,8 +86,7 @@
   async function saveToken(token, pw) {
     const meta = await getMeta(TOKFILE, token);
     const r = await put(TOKFILE, token, await enc({ t: token }, pw), meta && meta.sha, 'token');
-    if (r.status === 404) throw new Error('No encuentro el repo ' + REPO + ' (o el token no tiene acceso a él)');
-    if (!r.ok) throw new Error('No pude guardar en GitHub (' + r.status + '). Revisa que el token tenga "Contents: Read and write".');
+    if (!r.ok) throw new Error(await why(r));
   }
 
   const norm = s => String(s || '').toUpperCase().replace(/[^A-Z ]+/g, ' ').split(/\s+/).filter(w => w.length > 1).sort().join(' ');
@@ -95,8 +105,7 @@
       }
       const r = await put(FILE, token, await enc(data, pw), meta && meta.sha, 'aprendido: ' + new Date().toISOString().slice(0, 16));
       if (r.ok) return data;
-      if (r.status === 404) throw new Error('No encuentro el repo ' + REPO + ' (o el token no tiene acceso a él)');
-      if (r.status !== 409 && r.status !== 422) throw new Error('GitHub ' + r.status);
+      if (r.status !== 409 && r.status !== 422) throw new Error(await why(r));
       await new Promise(res => setTimeout(res, 500 + Math.random() * 1500));
     }
     throw new Error('GitHub ocupado, no pude guardar');
