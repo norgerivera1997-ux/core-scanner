@@ -58,13 +58,13 @@ small{color:var(--mut)}
 .pad .row button{margin-top:8px}
 body.padOpen{padding-bottom:440px}
 /* peso por báscula */
-.scaleBox{position:absolute;left:8%;right:8%;top:24%;height:28%;border:3px solid #ffd23f;border-radius:10px;pointer-events:none;box-shadow:0 0 0 2000px rgba(0,0,0,.35)}
+.scaleBox{position:absolute;left:5%;right:5%;top:18%;height:44%;border:3px solid #ffd23f;border-radius:10px;pointer-events:none;box-shadow:0 0 0 2000px rgba(0,0,0,.35)}
 .scaleBox.ok{border-color:var(--ok)}
 .scaleBanner{position:absolute;left:0;right:0;top:3%;text-align:center;font-size:44px;font-weight:900;letter-spacing:2px;color:#ffd23f;text-shadow:0 2px 8px #000;pointer-events:none}
 .scaleBanner small{display:block;font-size:15px;font-weight:600;letter-spacing:0;color:#fff}
 .scaleBanner.ok{color:var(--ok);font-size:32px}
-.scaleManual{position:absolute;left:8%;top:54%;width:auto;min-height:40px;margin:0;padding:6px 12px;font-size:14px;background:rgba(0,0,0,.65);border:1px solid rgba(255,255,255,.4)}
-.scaleTest{position:absolute;right:8%;top:54%;height:40px;border-radius:6px;background:#000;border:1px solid rgba(255,255,255,.4);pointer-events:none}
+.scaleManual{position:absolute;left:5%;top:64%;width:auto;min-height:40px;margin:0;padding:6px 12px;font-size:14px;background:rgba(0,0,0,.65);border:1px solid rgba(255,255,255,.4)}
+.scaleTest{position:absolute;right:5%;top:64%;height:40px;border-radius:6px;background:#000;border:1px solid rgba(255,255,255,.4);pointer-events:none}
 /* modo PESO: toda la pantalla cambia a rojo para saber de un vistazo que ahora pide el peso */
 body{transition:background-color .15s}
 body.weighing{background:#7a0010}
@@ -192,7 +192,7 @@ body.weighOk .scaleBox{box-shadow:0 0 0 2000px rgba(0,120,50,.35)}
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script src="parser.js?v=scalefotos1"></script>
 <script src="datos.js?v=datos1"></script>
-<script src="bascula.js?v=b4"></script>
+<script src="bascula.js?v=b5"></script>
 <script src="voz.js?v=v4"></script>
 <script>
 {
@@ -1087,7 +1087,7 @@ function scaleStart() {
   document.body.classList.remove('weighOk'); document.body.classList.add('weighing');
   beep('peso');
   document.querySelector('.cam .frame').classList.remove('ok');
-  scaleBanner('⚖️ PESO', 'Pon solo el número del peso dentro del recuadro');
+  scaleBanner('⚖️ PESO', 'Apunta a la pantalla de la báscula (pueden entrar todos los recuadros)');
   scaleLive('Buscando el número de la báscula…', 'hint');
   window.scrollTo({ top: 0, behavior: 'smooth' });
   if (!scaleLooping) scaleLoop();
@@ -1123,9 +1123,11 @@ function scaleCrop() {
 // Entrenado con las 2 básculas del trabajo: Xtremepower (números rojos LED, se lee la fila de arriba
 // WEIGHT) y Vision Tech (pantalla azul clara, números oscuros). Solo acepta pesos con 2 decimales que
 // terminen en 0 o 5 (ej. 2.80, 4.75, 56.90), que es como marcan las dos.
+// Ya no hace falta poner solo el número: lee cada recuadro de la pantalla por separado, ignora los
+// que marcan 0.00 (unit price, total price) y se queda con el que tiene valor (el de más arriba).
 function readScale(c) {
   const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-  return CLSScale.readRGBA(d, c.width, c.height);
+  return CLSScale.readAuto(d, c.width, c.height);
 }
 async function scaleLoop() {
   scaleLooping = true;
@@ -1138,20 +1140,20 @@ async function scaleLoop() {
         const w = readScale(c);
         if (!scaleActive) break;
         scaleSnap(c, w);
-        // tiene que leer el MISMO número 3 veces seguidas (sin ninguna lectura distinta en medio)
+        // tiene que leer el MISMO número 2 veces seguidas (sin ninguna lectura distinta en medio)
         // antes de aceptarlo; así una foto mal leída nunca se manda (ej. 2.80 → 2.1)
         if (w) {
           if (scaleSeen.length && scaleSeen[scaleSeen.length - 1] !== w) scaleSeen = [];
           scaleSeen.push(w);
           // si tiene distinta cantidad de decimales que la última báscula leída (ej. 8.8 cuando siempre
           // es 56.90), se pide más seguridad antes de aceptarlo
-          const need = scaleDec !== null && decOf(w) !== scaleDec ? 6 : 3;
+          const need = scaleDec !== null && decOf(w) !== scaleDec ? 4 : 2;
           if (scaleSeen.length >= need) scaleLock(w);
           else scaleLive('Leyendo… ' + w + ' lbs (confirmando ' + scaleSeen.length + '/' + need + ')', 'hint');
-        } else if (!scaleSeen.length) scaleLive('Buscando el número… pon SOLO el número del peso dentro del recuadro', 'hint');
+        } else if (!scaleSeen.length) scaleLive('Buscando el peso… apunta a la pantalla de la báscula', 'hint');
       } catch (e) {}
     }
-    await new Promise(r => setTimeout(r, 120));
+    await new Promise(r => setTimeout(r, 40));
   }
   scaleLooping = false;
 }

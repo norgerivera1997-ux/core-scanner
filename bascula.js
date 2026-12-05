@@ -494,5 +494,106 @@
     return t; // tal cual se ve (con sus decimales), ej. "2.80"
   }
 
-  root.CLSScale = { read, readRGBA, toWeight };
+  // ===== Lectura automática de la pantalla completa =====
+  // Muchas básculas tienen varios recuadros (WEIGHT, UNIT PRICE, TOTAL PRICE). Aquí no hace falta
+  // poner solo el número del peso: se buscan las franjas donde hay números, se lee cada una por su
+  // lado, y se ignoran las que marcan 0.00 (unit price y total price siempre están en cero).
+  // El peso es el recuadro que tiene un valor; si hay más de uno con valor, el de más arriba.
+  // recorta (x0,y0)-(x1,y1), achica a maxW de ancho y endereza si la foto está torcida (slope = y/x)
+  function sub(d, w, x0, y0, x1, y1, maxW, slope) {
+    const h = d.length / 4 / w;
+    const sw = x1 - x0, sh = y1 - y0, z = Math.min(1, maxW / sw);
+    const ow = Math.max(1, Math.round(sw * z)), oh = Math.max(1, Math.round(sh * z));
+    const o = new Uint8ClampedArray(ow * oh * 4);
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, a = Math.atan(slope || 0), ca = Math.cos(a), sa = Math.sin(a);
+    for (let y = 0; y < oh; y++) {
+      for (let x = 0; x < ow; x++) {
+        const dx = x0 + x / z - cx, dy = y0 + y / z - cy;
+        const xx = Math.round(cx + dx * ca - dy * sa), yy = Math.round(cy + dx * sa + dy * ca), t = (y * ow + x) * 4;
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) { o[t + 3] = 255; continue; }
+        const s = (yy * w + xx) * 4;
+        o[t] = d[s]; o[t + 1] = d[s + 1]; o[t + 2] = d[s + 2]; o[t + 3] = 255;
+      }
+    }
+    // foto oscura (poca luz): se sube el brillo para que lo más fuerte llegue casi a blanco
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < o.length; i += 4) hist[Math.max(o[i], o[i + 1], o[i + 2])]++;
+    let acc = 0, top = 255; for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= ow * oh * 0.005) { top = v; break; } }
+    if (top > 40 && top < 235) { const k = 245 / top; for (let i = 0; i < o.length; i += 4) { o[i] *= k; o[i + 1] *= k; o[i + 2] *= k; } }
+    return { d: o, w: ow, h: oh };
+  }
+  // franjas (de arriba a abajo) donde hay "tinta": lo que brilla de color (LED) o lo oscuro (LCD)
+  function bands(d, w, h) {
+    const n = w * h, lum = new Uint8Array(n);
+    for (let i = 0, j = 0; j < n; i += 4, j++) lum[j] = (d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000;
+    const maps = [];
+    // LED: solo lo MÁS brillante de lo de color (el centro de los segmentos prendidos). El brillo
+    // rojo que llena el vidrio no cuenta, si no las 3 pantallas se ven como una sola mancha.
+    const mxs = [];
+    for (let i = 0; i < d.length; i += 4) { const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]); if (mx > 100 && (mx - mn) / mx > 0.45) mxs.push(mx); }
+    if (mxs.length > n * 0.01) {
+      mxs.sort((a, b) => a - b);
+      const lim = Math.max(90, mxs[Math.floor(mxs.length * 0.97)] - 30);
+      const led = new Uint8Array(n); let nl = 0;
+      for (let i = 0, j = 0; j < n; i += 4, j++) { const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]); if (mx >= lim && (mx - mn) / mx > 0.15) { led[j] = 1; nl++; } }
+      if (nl > n * 0.003) maps.push(led);
+    }
+    // LCD: lo oscuro (umbral de Otsu)
+    const th = otsu(lum), dk = new Uint8Array(n);
+    for (let j = 0; j < n; j++) if (lum[j] < th - 10) dk[j] = 1;
+    maps.push(dk);
+    const out = [];
+    maps.forEach((m, mi) => {
+      const prof = new Float64Array(h);
+      for (let y = 0; y < h; y++) { let s = 0; for (let x = 0; x < w; x++) s += m[y * w + x]; prof[y] = s; }
+      let mx = 0; for (let y = 0; y < h; y++) mx = Math.max(mx, prof[y]);
+      if (!mx) return;
+      const cut = Math.max(2, mx * 0.12), gapMax = Math.max(2, Math.round(h * 0.012));
+      let cur = null, gap = 0;
+      const runs = [];
+      for (let y = 0; y < h; y++) {
+        if (prof[y] >= cut) { if (cur && gap <= gapMax) cur.y1 = y; else { cur = { y0: y, y1: y }; runs.push(cur); } gap = 0; }
+        else gap++;
+      }
+      for (const r of runs) {
+        const bh = r.y1 - r.y0 + 1;
+        if (bh < Math.max(10, h * 0.04) || bh > h * 0.8) continue;
+        // columnas con tinta dentro de la franja (para no meter teclado ni bordes)
+        const col = new Int32Array(w);
+        for (let y = r.y0; y <= r.y1; y++) for (let x = 0; x < w; x++) col[x] += m[y * w + x];
+        let cmax = 0; for (let x = 0; x < w; x++) cmax = Math.max(cmax, col[x]);
+        let x0 = 0, x1 = w - 1;
+        while (x0 < w && col[x0] < cmax * 0.08) x0++;
+        while (x1 > x0 && col[x1] < cmax * 0.08) x1--;
+        if (x1 - x0 < bh * 0.5) continue;
+        // inclinación de la franja (foto torcida): recta por el centro de la tinta de cada columna
+        let sx = 0, sy = 0, sxx = 0, sxy = 0, k = 0;
+        for (let x = x0; x <= x1; x++) {
+          let s = 0, c = 0; for (let y = r.y0; y <= r.y1; y++) if (m[y * w + x]) { s += y; c++; }
+          if (c >= 2) { const yc = s / c; sx += x; sy += yc; sxx += x * x; sxy += x * yc; k++; }
+        }
+        const den = k * sxx - sx * sx, slope = k > 10 && den ? (k * sxy - sx * sy) / den : 0;
+        const py = Math.round(bh * 0.35), px = Math.round(bh * 0.5);
+        out.push({ mi, slope: Math.abs(slope) > 0.02 && Math.abs(slope) < 0.3 ? slope : 0, x0: Math.max(0, x0 - px), x1: Math.min(w, x1 + px + 1), y0: Math.max(0, r.y0 - py), y1: Math.min(h, r.y1 + py + 1) });
+      }
+    });
+    // primero las franjas de la pantalla LED (si hay), cada grupo de arriba a abajo
+    out.sort((a, b) => (a.mi - b.mi) || (a.y0 - b.y0));
+    return out;
+  }
+  function readAuto(d, w, h) {
+    const bs = bands(d, w, h), tried = [];
+    for (const b of bs) {
+      // misma franja ya probada (sale en el mapa LED y en el oscuro)
+      if (tried.some(t => Math.abs(t.y0 - b.y0) < (b.y1 - b.y0) * 0.3 && Math.abs(t.y1 - b.y1) < (b.y1 - b.y0) * 0.3)) continue;
+      tried.push(b);
+      const s = sub(d, w, b.x0, b.y0, b.x1, b.y1, 360, b.slope);
+      const t = readRGBA(s.d, s.w, s.h); // toWeight ya descarta 0.00
+      if (t) return t;
+    }
+    // si no se encontraron franjas (o solo una), se prueba todo el recuadro (como antes)
+    return bs.length > 1 ? '' : readRGBA(d, w, h);
+  }
+
+  root.CLSScale = { read, readRGBA, readAuto, toWeight };
 })(typeof window !== 'undefined' ? window : globalThis);
