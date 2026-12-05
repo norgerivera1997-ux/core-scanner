@@ -46,6 +46,12 @@
     if ((t = find(/1Z[A-Z0-9]{16}/))) return { supplier: 'Ups', tracking: t };
     if ((t = find(/1LS[A-Z0-9]{10,20}/))) return { supplier: 'Lasership', tracking: t };
     if ((t = find(/^UUS[A-Z0-9]{10,20}$/))) return { supplier: 'UniUni', tracking: t };
+    // Veho: el tracking es un código de letras a-f y números (ej. b22f65817baa581bb), impreso de lado junto al código de barras.
+    // El número de CARTON (solo dígitos) no es el tracking.
+    for (const c of C) {
+      const v = c.includes('VEHO') ? (c.match(/[0-9A-F]{14,20}(?![0-9A-Z])/) || [])[0] : (/^[0-9A-F]{14,20}$/.test(c) ? c : '');
+      if (v && /[A-F]/.test(v) && /\d/.test(v) && (v.match(/[A-F]/g) || []).length >= 3) return { supplier: 'Veho', tracking: v.toLowerCase() };
+    }
     if ((t = find(/^D\d{14}$/))) return { supplier: /LASERSHIP/.test(T) ? 'Lasership' : 'ONTRAC', tracking: t };
     // USPS: el tracking siempre son 22 dígitos que empiezan con 92-95 (ej. 9219 7904 1642 2200 1381 65).
     // El código de barras trae delante 420 + el ZIP (5 o 9 dígitos): se quitan y quedan los últimos 22.
@@ -140,6 +146,15 @@
       const n = m[1].replace(/\s/g, '').slice(0, 16);
       if (n.length === 16) return { supplier: 'Ups', tracking: '1Z' + n, review: 'Tracking leído del texto, revísalo' };
     }
+    // Veho impreso: letras a-f y números juntos (ej. b22f65817baa581bb); el OCR puede leer la b como 6 o la f como t.
+    if (/VEH[O0]/.test(S)) {
+      const re = /(?:^|[^0-9A-Z])([0-9A-F]{14,20})(?![0-9A-Z])/g;
+      while ((m = re.exec(S))) {
+        const v = m[1];
+        if ((v.match(/[A-F]/g) || []).length >= 3 && (v.match(/\d/g) || []).length >= 3) return { supplier: 'Veho', tracking: v.toLowerCase(), review: 'Tracking leído del texto, revísalo' };
+      }
+      return { supplier: 'Veho', tracking: '', review: 'No encontré el tracking de Veho (el código con letras y números junto al código de barras)' };
+    }
     // USPS de DHL eCommerce: 9241 … 19 (22 dígitos). Va antes que DHL porque la etiqueta dice "DHL eCommerce".
     {
       const re = new RegExp('(?:^|[^0-9])(9 ?2 ?4 ?1(?: ?' + D + '){16} ?1 ?9)(?![0-9])', 'g');
@@ -201,7 +216,7 @@
     if (/SWIFT/.test(T)) return 'SwiftX';
     if (/UNIUNI/.test(T)) return 'UniUni';
     if (/SPEEDX/.test(T)) return 'SpeedX';
-    if (/\bVEHO\b/.test(T)) return 'Veho';
+    if (/VEH[O0]/.test(T)) return 'Veho';
     if (/TARGET/.test(T)) return 'Target';
     return '';
   }
