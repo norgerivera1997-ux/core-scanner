@@ -20,6 +20,8 @@
       .replace(/[OQD]/g, '0').replace(/[IL|!]/g, '1').replace(/S/g, '5')
       .replace(/B/g, '8').replace(/Z/g, '2').replace(/G/g, '6');
   }
+  // Palabras de etiqueta USPS (las de DHL eCommerce dicen "DHL eCommerce" pero son USPS)
+  const USPS_WORDS = /USPS|U5P5|POSTAL SERVICE|PRIORITY MAIL|GROUND ADVANTAGE|BOUND PRINTED|PRINTED MATTER|DHL ECOMMERCE|POSTAGE PAID/;
   const D = '[0-9OQDILSBZG|! ]'; // un "dígito" tal como lo puede leer el OCR
   // FedEx: al lado de "TRK#" va una cajita con el código del formulario (0201, 0430, 0215…).
   // El OCR la lee pegada al tracking ("0201 8600 5808 7998"): si sobran dígitos y empiezan con 0, se quita.
@@ -32,7 +34,9 @@
   // ---------- 1) Códigos de barras (lo más confiable) ----------
   function fromBarcodes(codes, T) {
     // quitar separadores invisibles de PDF417 / MaxiCode
-    const C = codes.map(c => c.toUpperCase().replace(/[\s\x00-\x1f]/g, ''));
+    // El lector devuelve los códigos GS1 de USPS con paréntesis: "(420)33018(92)41990422816103038419".
+    // Se quitan para que quede 420 + ZIP + tracking.
+    const C = codes.map(c => c.toUpperCase().replace(/[\s\x00-\x1f()]/g, ''));
     const find = re => { for (const c of C) { const m = c.match(re); if (m) return m[1] || m[0]; } return null; };
     let t;
     if ((t = find(/TBA\d{9,14}/))) return { supplier: 'Amazon.com', tracking: t };
@@ -46,7 +50,12 @@
     // USPS: el tracking siempre son 22 dígitos que empiezan con 92-95 (ej. 9219 7904 1642 2200 1381 65).
     // El código de barras trae delante 420 + el ZIP (5 o 9 dígitos): se quitan y quedan los últimos 22.
     // Va antes que FedEx porque con ZIP de 9 dígitos el código mide 34 y parecía de FedEx.
-    const uspsLabel = /USPS|POSTAL SERVICE|PRIORITY MAIL|GROUND ADVANTAGE|USPS\.COM/.test(T);
+    const uspsLabel = USPS_WORDS.test(T);
+    // USPS de DHL eCommerce: siempre 22 dígitos, empieza con 9241 y termina en 19 (ej. 9241 9904 2281 6103 0384 19)
+    for (const c of C) {
+      const m = c.match(/^(?:420(?:\d{5}|\d{9}))?(9241\d{16}19)$/);
+      if (m) return { supplier: 'USPS', tracking: m[1] };
+    }
     if (uspsLabel || !/FEDEX|FED EX/.test(T)) {
       for (const c of C) {
         const m = c.match(/^420(\d{5}|\d{9})(9[2-5]\d{20})$/);
@@ -131,7 +140,15 @@
       const n = m[1].replace(/\s/g, '').slice(0, 16);
       if (n.length === 16) return { supplier: 'Ups', tracking: '1Z' + n, review: 'Tracking leído del texto, revísalo' };
     }
-    if (/DHL|WAYBILL/.test(S)) {
+    // USPS de DHL eCommerce: 9241 … 19 (22 dígitos). Va antes que DHL porque la etiqueta dice "DHL eCommerce".
+    {
+      const re = new RegExp('(?:^|[^0-9])(9 ?2 ?4 ?1(?: ?' + D + '){16} ?1 ?9)(?![0-9])', 'g');
+      while ((m = re.exec(S))) {
+        const n = digits(m[1]).replace(/\D/g, '');
+        if (n.length === 22 && /^9241\d{16}19$/.test(n)) return { supplier: 'USPS', tracking: n, review: 'Tracking leído del texto, revísalo' };
+      }
+    }
+    if (/DHL|WAYBILL/.test(S) && !USPS_WORDS.test(S)) {
       if ((m = S.match(new RegExp('WAYB[I1L]LL[^0-9OQDILSBZG]{0,6}(' + D + '{10,16})')))) {
         const n = digits(m[1]).replace(/\D/g, '');
         if (n.length >= 10) return { supplier: 'DHL', tracking: n.slice(0, 10), review: 'Waybill leído del texto, revísalo' };
@@ -161,7 +178,7 @@
       return { supplier: 'Lasership', tracking: '1LS' + digits(m[1]), review: 'Tracking leído del texto, revísalo' };
     }
     // USPS: el número impreso debajo del código de barras, 22 dígitos en grupos: 9219 7904 1642 2200 1381 65
-    if (/USPS|POSTAL SERVICE|PRIORITY MAIL|GROUND ADVANTAGE/.test(S)) {
+    if (USPS_WORDS.test(S)) {
       const re = new RegExp('(?:^|[^0-9])(9[2-5]' + D + '{2}(?: ?' + D + '{4}){4} ?' + D + '{2})(?![0-9])', 'g');
       while ((m = re.exec(S))) {
         const n = digits(m[1]).replace(/\D/g, '');
@@ -176,7 +193,7 @@
     if (/AMAZON|PRIME/.test(T)) return 'Amazon.com';
     if (/FEDEX|FED EX/.test(T)) return 'Fedex';
     if (/\bUPS\b|UNITED PARCEL/.test(T)) return 'Ups';
-    if (/USPS|POSTAL SERVICE|PRIORITY MAIL|GROUND ADVANTAGE/.test(T)) return 'USPS';
+    if (USPS_WORDS.test(T)) return 'USPS';
     if (/\bDHL\b/.test(T)) return 'DHL';
     if (/GOFO/.test(T)) return 'Gofo Express';
     if (/LASERSHIP/.test(T)) return 'Lasership';
