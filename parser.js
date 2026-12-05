@@ -7,7 +7,9 @@
     'Lasership': 85, 'SwiftX': 1003, 'Ups': 33, 'USPS': 32, 'UniUni': 594,
     'SpeedX': 522, 'Veho': 521, 'ONTRAC': 7181,
     // Target: no sé su número en Core Hub; la extensión lo busca por el nombre en la lista de suppliers
-    'Target': 'Target'
+    'Target': 'Target',
+    // Tempes Delivery: igual que Target, se busca por el nombre
+    'Tempes': 'Tempes'
   };
   const MS_CLIENT = 'Steffie Mando'; // cliente de PBM para el grupo MS cuando el nombre no sale
   const NOISE = /\b(A[I1L|]R|[O0]C[E3]A[NM]|SHIP\s*TO:?|TO:?|DELIVER\s*TO:?)\b/gi;
@@ -218,6 +220,7 @@
     if (/SPEEDX/.test(T)) return 'SpeedX';
     if (/VEH[O0]/.test(T)) return 'Veho';
     if (/TARGET/.test(T)) return 'Target';
+    if (/TEMPES/.test(T)) return 'Tempes';
     return '';
   }
 
@@ -228,6 +231,8 @@
     // Target (TLMD = Target Local Delivery): en Core Hub no se pone ningún número (ni el TLMD… ni el CNTR#),
     // se escribe "Dropped off by Target". Va primero para que no agarre el CNTR ni el Order de los códigos.
     if (/T[L1I]MD|TARGET\s*L[O0]CAL|TARGET\.C[O0]M/.test(T)) return { supplier: 'Target', tracking: 'Dropped off by Target' };
+    // Tempes Delivery: igual que Target, no se pone el número (FA-ZN-…): se escribe "Delivered by Tempes Delivery"
+    if (/TEMPES|TEMPE5|FA-?ZN-?\d/.test(T) || codes.some(c => /^FA-?ZN-?\d/i.test(c))) return { supplier: 'Tempes', tracking: 'Delivered by Tempes Delivery' };
     const b = fromBarcodes(codes, T);
     if (b) return b;
     if (walmart && !/FEDEX|\bUPS\b|AMAZON|USPS|DHL|GOFO/.test(T)) return { supplier: 'Walmart', tracking: 'delivery by Walmart' };
