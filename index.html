@@ -44,6 +44,12 @@ small{color:var(--mut)}
 /* teclado del peso: sale solo al escanear, sin bajar ni tocar el campo */
 .pad{position:fixed;left:0;right:0;bottom:0;z-index:20;background:#101a24;border-top:2px solid var(--acc);border-radius:16px 16px 0 0;box-shadow:0 -8px 30px rgba(0,0,0,.6);padding:10px 12px calc(env(safe-area-inset-bottom) + 10px)}
 .padInfo{font-size:14px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* nombre del cliente y tracking bien visibles: letra negra grande sobre fondo blanco */
+.idBox{background:#fff;color:#000;border-radius:10px;padding:8px 12px;margin:2px 0 6px;text-align:center;box-shadow:0 2px 10px rgba(0,0,0,.4)}
+.idBox .idName{font-size:24px;font-weight:900;line-height:1.15;word-break:break-word}
+.idBox .idTrk{font-size:19px;font-weight:800;line-height:1.2;margin-top:4px;font-family:ui-monospace,Menlo,monospace;letter-spacing:.5px;word-break:break-all}
+.idBox.empty{display:none}
+#scaleId{position:absolute;left:5%;right:5%;bottom:14%;pointer-events:none;z-index:3}
 .padW{font-size:42px;font-weight:800;text-align:center;line-height:1.1;margin-top:4px}
 .padW small{font-size:18px;font-weight:600}
 .padSt{font-size:13px;text-align:center;min-height:18px;color:var(--mut)}
@@ -104,7 +110,7 @@ body.weighOk .scaleBox{box-shadow:0 0 0 2000px rgba(0,120,50,.35)}
 </div>
 
 <div id="app" class="hidden">
-  <div class="cam"><video id="v" playsinline muted autoplay></video><div class="frame"></div><button type="button" class="torch" id="torch" title="Linterna">🔦</button><div class="live" id="live">Buscando código de barras…</div><div id="scaleUi" class="hidden"><div class="scaleBanner" id="scaleBanner">⚖️ PESO<small>Apunta la cámara al número de la báscula</small></div><div class="scaleBox" id="scaleBox"></div><button type="button" class="scaleManual" id="scaleManual">⌨️ Escribir a mano</button><canvas class="scaleTest" id="scaleTest"></canvas></div><div id="voiceUi" class="voiceUi hidden"><div class="voiceBig" id="voiceBig">🎤</div><div class="voiceSub" id="voiceSub"></div><div class="micBadge" id="micBadge"></div><div class="voiceMic" id="voiceMic">🎙️</div><div class="voiceTxt" id="voiceTxt"></div><div class="row"><button type="button" id="voiceTap">🎤 Volver a escuchar</button><button type="button" id="voiceType">⌨️ Escribir a mano</button></div></div></div>
+  <div class="cam"><video id="v" playsinline muted autoplay></video><div class="frame"></div><button type="button" class="torch" id="torch" title="Linterna">🔦</button><div class="live" id="live">Buscando código de barras…</div><div id="scaleUi" class="hidden"><div class="scaleBanner" id="scaleBanner">⚖️ PESO<small>Apunta la cámara al número de la báscula</small></div><div class="scaleBox" id="scaleBox"></div><div class="idBox empty" id="scaleId"><div class="idName" id="scaleIdName"></div><div class="idTrk" id="scaleIdTrk"></div></div><button type="button" class="scaleManual" id="scaleManual">⌨️ Escribir a mano</button><canvas class="scaleTest" id="scaleTest"></canvas></div><div id="voiceUi" class="voiceUi hidden"><div class="voiceBig" id="voiceBig">🎤</div><div class="voiceSub" id="voiceSub"></div><div class="micBadge" id="micBadge"></div><div class="voiceMic" id="voiceMic">🎙️</div><div class="voiceTxt" id="voiceTxt"></div><div class="row"><button type="button" id="voiceTap">🎤 Volver a escuchar</button><button type="button" id="voiceType">⌨️ Escribir a mano</button></div></div></div>
   <button class="main" id="shot">Escanear etiqueta</button>
   <div class="autobar" id="autobar"></div>
   <div class="status" id="st"></div>
@@ -152,6 +158,7 @@ body.weighOk .scaleBox{box-shadow:0 0 0 2000px rgba(0,120,50,.35)}
   </div>
 
   <div id="pad" class="pad hidden">
+    <div class="idBox empty" id="padId"><div class="idName" id="padIdName"></div><div class="idTrk" id="padIdTrk"></div></div>
     <div class="padInfo" id="padInfo"></div>
     <div class="padW"><span id="padW">0</span> <small>lbs</small></div>
     <div class="padRound" id="padRound"></div>
@@ -183,7 +190,7 @@ body.weighOk .scaleBox{box-shadow:0 0 0 2000px rgba(0,120,50,.35)}
 <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js"></script>
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="parser.js?v=datos1"></script>
+<script src="parser.js?v=idbox1"></script>
 <script src="datos.js?v=datos1"></script>
 <script src="bascula.js?v=b4"></script>
 <script src="voz.js?v=v4"></script>
@@ -774,7 +781,8 @@ let padDismissed = false;
 function padSync() {
   $('padW').textContent = $('wt').value || '0';
   const sup = $('sup').value ? $('sup').options[$('sup').selectedIndex].text : '';
-  $('padInfo').textContent = [sup, $('trk').value, $('nm').value || $('nm').placeholder].filter(Boolean).join(' · ');
+  $('padInfo').textContent = sup;
+  drawId();
   showRound();
 }
 function padShow() {
@@ -795,6 +803,7 @@ for (const k of ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫']) 
 }
 $('wt').addEventListener('input', padSync);
 $('nm').addEventListener('input', padSync);
+$('trk').addEventListener('input', drawId);
 $('trk').addEventListener('input', padSync);
 // con voz: después del peso escrito a mano, sigue la descripción dictada
 $('padSend').onclick = () => {
@@ -1052,7 +1061,16 @@ function weightStep() {
   if (mode === 'ocean') return dimsStep();
   if (scaleOn || flowVoice()) scaleStart(); else padShow();
 }
+// Nombre del cliente y tracking en grande (teclado del peso y lectura de la báscula)
+function drawId() {
+  const name = ($('nm').value || $('nm').placeholder || '').trim(), trk = ($('trk').value || '').trim();
+  for (const p of ['pad', 'scale']) {
+    $(p + 'IdName').textContent = name; $(p + 'IdTrk').textContent = trk;
+    $(p + 'Id').classList.toggle('empty', !name && !trk);
+  }
+}
 function scaleBanner(big, small, ok) {
+  drawId();
   $('scaleBanner').innerHTML = esc(big) + '<small>' + esc(small) + '</small>';
   $('scaleBanner').classList.toggle('ok', !!ok);
 }
