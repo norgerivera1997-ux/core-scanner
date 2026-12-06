@@ -402,15 +402,17 @@ let nightCamSaved = null;
 async function setNight(on) {
   nightOn = on;
   try { localStorage.setItem('cls_night', on ? '1' : '0'); } catch (e) {}
-  $('v').classList.toggle('night', on);
   await nightCam();
 }
 async function nightCam() {
+  // mientras lee la báscula se pausa: la pantalla de la báscula da su propia luz y con más exposición los números se queman
+  const want = nightOn && !scaleActive;
+  $('v').classList.toggle('night', want);
   const s = $('v').srcObject, tr = s && s.getVideoTracks()[0];
   if (!tr || !tr.getCapabilities) return;
   const caps = tr.getCapabilities(), cur = tr.getSettings ? tr.getSettings() : {};
   try {
-    if (nightOn) {
+    if (want) {
       const adv = {};
       if (caps.exposureMode && caps.exposureMode.includes('continuous')) adv.exposureMode = 'continuous';
       if (caps.exposureCompensation && caps.exposureCompensation.max > 0) {
@@ -665,7 +667,7 @@ async function startCam() {
     st('Listo. Pasa la cámara por el código de barras y luego acércala al nombre; va juntando los datos poco a poco.', 'good');
   }
   try { if (localStorage.getItem('cls_torch') === '1' && !torchOn) setTorch(true); } catch (e) {}
-  $('v').classList.toggle('night', nightOn); if (nightOn) nightCam();
+  nightCam();
   permTip();
   if (!looping) { looping = true; liveLoop(); ocrLoop(); }
 }
@@ -1155,6 +1157,7 @@ function scaleStart() {
   // la luz de la linterna rebota en la pantalla de la báscula y tapa los números: se apaga solo
   // mientras se lee la báscula y se vuelve a prender después
   if (torchOn) { torchForScale = true; setTorch(false, true); }
+  nightCam();
   padHide();
   $('wt').value = ''; padSync();
   $('scaleUi').classList.remove('hidden'); $('scaleBox').classList.remove('ok');
@@ -1178,6 +1181,7 @@ function scaleStop() {
   if (scaleActive && !voiceStage) CLSVoice.stop();
   scaleActive = false; cancelAutoSend();
   if (torchForScale) { torchForScale = false; setTorch(true, true); }
+  nightCam();
   $('scaleUi').classList.add('hidden'); $('scaleBox').classList.remove('ok');
   document.body.classList.remove('weighing', 'weighOk');
 }
