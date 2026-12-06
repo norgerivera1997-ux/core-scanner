@@ -356,16 +356,6 @@ function addText(text) {
   // si en esta lectura sale el tracking del paquete que ya se envió, no es de este paquete
   if (sameAsLast(r, acc.codes)) { acc.texts.pop(); return; }
   const sc = textScore(r, text);
-  if (r.search) {
-    acc.lastAct = Date.now();
-    const hits = (acc.nameHits.get(r.search) || 0) + 1; acc.nameHits.set(r.search, hits);
-    const special = /^(CoreONE|Orion Services|Steffie Mando)$/.test(r.search);
-    const solid = (r.nameScore >= 2.5 || special) && (r.knownHit || r.msGroup || special || hits >= 2);
-    if (!acc.nameOk) {
-      if (!acc.name || sc > acc.nameSc || solid) { acc.name = r; acc.nameSc = sc; acc.nameText = text; }
-      if (solid) { acc.nameOk = true; beep(); }
-    } else if (r.knownHit && !acc.name.knownHit) { acc.name = r; acc.nameSc = sc; acc.nameText = text; }
-  }
   // tracking leído del texto (cuando el código de barras está doblado o no se ve):
   // cuenta si sale igual en 2 lecturas
   if (!acc.trk) {
@@ -378,6 +368,43 @@ function addText(text) {
       if (n >= 2) lockTrk(rT);
     }
   }
+  // ⚡ TODO DE UNA VEZ: si en esta misma lectura se ve la etiqueta completa (el nombre claro, el grupo y
+  // además el número de tracking que ya leyó el código de barras, o la dirección del almacén), el nombre
+  // queda confirmado al instante sin esperar una segunda lectura, y se abre el peso enseguida.
+  if (!acc.nameOk && oneShot(r, text)) {
+    acc.lastAct = Date.now();
+    acc.name = r; acc.nameSc = sc; acc.nameText = text; acc.nameOk = true;
+    acc.nameHits.set(r.search, (acc.nameHits.get(r.search) || 0) + 1);
+    tryFinish();
+    return;
+  }
+  if (r.search) {
+    acc.lastAct = Date.now();
+    const hits = (acc.nameHits.get(r.search) || 0) + 1; acc.nameHits.set(r.search, hits);
+    const special = /^(CoreONE|Orion Services|Steffie Mando)$/.test(r.search);
+    const solid = (r.nameScore >= 2.5 || special) && (r.knownHit || r.msGroup || special || hits >= 2);
+    if (!acc.nameOk) {
+      if (!acc.name || sc > acc.nameSc || solid) { acc.name = r; acc.nameSc = sc; acc.nameText = text; }
+      if (solid) { acc.nameOk = true; beep(); }
+    } else if (r.knownHit && !acc.name.knownHit) { acc.name = r; acc.nameSc = sc; acc.nameText = text; }
+  }
+  tryFinish();
+}
+// La lectura vio la etiqueta completa: nombre claro + grupo + (el mismo tracking del código de barras o la dirección del almacén)
+function oneShot(r, text) {
+  return !!(r && r.search && r.nameScore >= 2.5 && r.group && acc.trk && trkGood(acc.trk) &&
+    (textHasTrk(text, acc.trk.tracking) || /10900|146\s*TH|HIALEAH/i.test(text)));
+}
+// ¿El texto leído trae el mismo tracking? (sin espacios; en números largos basta con los últimos 12)
+function textHasTrk(text, trk) {
+  const t = String(text || '').toUpperCase().replace(/[^A-Z0-9]/g, ''), k = String(trk || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (k.length < 8 || !/\d/.test(k)) return false;
+  return t.includes(k) || (k.length > 12 && /^\d+$/.test(k) && t.includes(k.slice(-12)));
+}
+// En cuanto estén el tracking y el nombre, abre el resultado al momento (sin esperar la siguiente vuelta)
+function tryFinish() {
+  if (!auto || paused || !acc.trk || !acc.nameOk) return;
+  drawLive(); finishFromAcc();
 }
 function drawLive() {
   const live = $('live'), frame = document.querySelector('.cam .frame');
@@ -556,7 +583,7 @@ function drawAuto() {
   t.textContent = auto ? '⚡ Automático: SÍ' : 'Automático: NO'; if (auto) t.className = 'sel';
   t.onclick = () => { auto = !auto; try { localStorage.setItem('cls_auto', auto ? '1' : '0'); } catch (e) {} if (acc.trk) acc.trkAt = Date.now(); drawAuto(); };
   bar.appendChild(t);
-  bar.insertAdjacentHTML('beforeend', auto ? '<span>Junta el tracking y el nombre poco a poco y abre solo el peso.</span>' : '<span>Junta los datos; toca Escanear cuando quieras.</span>');
+  bar.insertAdjacentHTML('beforeend', auto ? '<span>Si ve toda la etiqueta, lo lee de una vez; si no, junta el tracking y el nombre poco a poco. Luego abre solo el peso.</span>' : '<span>Junta los datos; toca Escanear cuando quieras.</span>');
   const s = document.createElement('button'); s.type = 'button';
   s.textContent = scaleOn ? '⚖️ Peso por báscula: SÍ' : '⚖️ Peso por báscula: NO'; if (scaleOn) s.className = 'sel';
   s.onclick = () => {
@@ -760,7 +787,7 @@ async function startCam() {
     st('Preparando el lector de texto…');
     worker = await Tesseract.createWorker('eng');
     try { await worker.setParameters({ preserve_interword_spaces: '1' }); } catch (e) {}
-    st('Listo. Pasa la cámara por el código de barras y luego acércala al nombre; va juntando los datos poco a poco.', 'good');
+    st('Listo. Si se ve toda la etiqueta, la lee de una vez; si no, pasa la cámara por el código de barras y luego por el nombre y los va juntando poco a poco.', 'good');
   }
   try { if (localStorage.getItem('cls_torch') === '1' && !torchOn) setTorch(true); } catch (e) {}
   nightCam();
@@ -869,6 +896,8 @@ async function liveLoop() {
         acc.lastAct = now;
         const rT = CLS.parseLabel([...acc.codes], accText());
         if (trkGood(rT) && (!acc.trk || rT.tracking !== acc.trk.tracking || rT.supplier !== acc.trk.supplier)) lockTrk(rT);
+        // ⚡ si el nombre ya se había leído en una lectura que también traía este tracking, se confirma al momento
+        if (acc.trk && !acc.nameOk && acc.name && oneShot(acc.name, acc.nameText)) acc.nameOk = true;
       }
     }
     // nada nuevo en 12 s: se borra lo juntado
@@ -881,7 +910,8 @@ async function liveLoop() {
       autoShot = true; $('shot').onclick();
     }
   }
-  setTimeout(liveLoop, 200);
+  // con el tracking ya listo, el código de barras se revisa más despacio para dejarle el procesador al lector del nombre
+  setTimeout(liveLoop, acc.trk && !acc.nameOk ? 450 : 200);
 }
 
 // Prepara la foto para el lector de texto: recorta bordes, gris, más contraste, tamaño ideal
