@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Core Logistic Scanner</title>
-<script src="i18n.js?v=3"></script>
+<script src="i18n.js?v=4"></script>
 <style>
 :root{--bg:#0f1720;--card:#18232f;--ink:#eef3f7;--mut:#93a4b3;--acc:#ff7a1a;--ok:#2fbf71;--bad:#ff5a5a}
 *{box-sizing:border-box}
@@ -252,6 +252,8 @@ let paused = false, looping = false;
 // la app escanea sola (igual que tocar "Escanear etiqueta").
 let auto = true; try { auto = localStorage.getItem('cls_auto') !== '0'; } catch (e) {}
 let nightOn = false; try { nightOn = localStorage.getItem('cls_night') === '1'; } catch (e) {}
+// Palomita "PUBLICADO" en el teléfono: SÍ por defecto; se apaga con su botón y se guarda en cada teléfono
+let pubOkOn = true; try { pubOkOn = localStorage.getItem('cls_pubok') !== '0'; } catch (e) {}
 // Aéreo (normal) u Ocean. La voz en Aéreo empieza APAGADA cada vez que se abre la app (no se guarda).
 let mode = 'air', voiceOn = false, voiceStage = '', labelText = '';
 let lastGeom = null, lastAutoTrk = '', lastAutoAt = 0, autoShot = false, lastAutoCodes = new Set();
@@ -526,6 +528,11 @@ function drawAuto() {
   nb.onclick = () => { setNight(!nightOn); drawAuto(); };
   bar.appendChild(nb);
   bar.insertAdjacentHTML('beforeend', nightOn ? '<span>Aclara la imagen con poca luz para leer la etiqueta sin la linterna (ahorra batería).</span>' : '');
+  const pb = document.createElement('button'); pb.type = 'button';
+  pb.textContent = pubOkOn ? '✅ Aviso de publicado: SÍ' : '✅ Aviso de publicado: NO'; if (pubOkOn) pb.className = 'sel';
+  pb.onclick = () => { pubOkOn = !pubOkOn; try { localStorage.setItem('cls_pubok', pubOkOn ? '1' : '0'); } catch (e) {} if (!pubOkOn) $('printOk').classList.remove('on'); drawAuto(); };
+  bar.appendChild(pb);
+  bar.insertAdjacentHTML('beforeend', pubOkOn ? '<span>Sale una palomita verde cuando la PC publica el paquete en Core Hub.</span>' : '');
 }
 // sonido corto (en iPhone no hay vibración); el audio se activa con el primer toque en la pantalla
 let actx = null;
@@ -597,6 +604,7 @@ function listenPrinted() {
 // en iPhone la conexión se corta al bloquear la pantalla o cambiar de app: se vuelve a abrir al regresar
 document.addEventListener('visibilitychange', () => { if (!document.hidden) listenPrinted(); });
 function showPublished(m) {
+  if (!pubOkOn) return;
   const el = $('printOk');
   $('printOkSub').textContent = [m.name, m.tracking].filter(Boolean).join(' · ');
   el.classList.remove('on'); void el.offsetWidth; el.classList.add('on');
