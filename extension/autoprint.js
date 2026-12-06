@@ -11,8 +11,9 @@
   const mark = id => { try { sessionStorage.setItem(PRINTED, JSON.stringify(done().concat(id).slice(-50))); } catch (e) {} };
   const palomita = () => { try { window.postMessage({ __clsPalomita: true }, '*'); } catch (e) {} };
 
-  // Avisa a la extensión (palomita.js → panel → teléfono) si el label salió a la impresora o no
-  const printed = ok => { try { window.postMessage({ __clsPrinted: true, ok: !!ok }, '*'); } catch (e) {} };
+  // Core Hub confirmó que el paquete quedó PUBLICADO: se avisa a la extensión (palomita.js → panel → teléfono).
+  // No depende de la impresión: aunque el label falle, el paquete ya está en el sistema.
+  const published = () => { try { window.postMessage({ __clsPublished: true }, '*'); } catch (e) {} };
 
   // Termina (resolve) cuando el label ya se mandó a la impresora; falla (reject) si no se pudo.
   function printPdf(href) {
@@ -51,14 +52,15 @@
     if (done().includes(id)) return;            // ya se imprimió (por ejemplo al recargar)
     mark(id);
     palomita();
+    published();
     const box = a.closest('.alert');
     const note = document.createElement('div');
     note.style.cssText = 'margin-top:6px;font-weight:600';
     note.textContent = 'Imprimiendo el label…';
     if (box) box.appendChild(note);
     printPdf(a.href)
-      .then(() => { note.textContent = 'Label enviado a la impresora ✓'; printed(true); })
-      .catch(() => { note.textContent = 'No pude imprimir solo: toca Yes.'; a.dataset.clsDone = ''; printed(false); });
+      .then(() => { note.textContent = 'Label enviado a la impresora ✓'; })
+      .catch(() => { note.textContent = 'No pude imprimir solo: toca Yes.'; a.dataset.clsDone = ''; });
   }
 
   // Versión vieja del aviso (ventanita del navegador o SweetAlert): aceptar "imprimir"
@@ -69,7 +71,7 @@
     const pop = document.querySelector('.swal2-popup');
     if (!pop || !isPrint(pop.innerText) || pop.dataset.clsDone) return;
     const btn = pop.querySelector('.swal2-confirm');
-    if (btn) { pop.dataset.clsDone = '1'; palomita(); btn.click(); }
+    if (btn) { pop.dataset.clsDone = '1'; palomita(); published(); btn.click(); }
   };
 
   const run = () => { check(); swal(); };

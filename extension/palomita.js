@@ -69,12 +69,12 @@
 
   window.addEventListener('message', (e) => { if (e.data && e.data.__clsPalomita) show(); });
 
-  // autoprint.js avisa si el label se imprimió: se le pasa al panel de la extensión,
-  // que se lo manda al teléfono para que salga la palomita "IMPRESO" en el escáner.
+  // autoprint.js avisa cuando Core Hub confirmó que el paquete se publicó: se le pasa al panel de la
+  // extensión, que se lo manda al teléfono para que salga la palomita "PUBLICADO" en el escáner.
   if (window.top === window) {
     window.addEventListener('message', (e) => {
-      if (e.source !== window || !e.data || !e.data.__clsPrinted) return;
-      try { chrome.runtime.sendMessage({ type: 'clsPrinted', ok: !!e.data.ok }).catch(() => {}); } catch (x) {}
+      if (e.source !== window || !e.data || !e.data.__clsPublished) return;
+      try { chrome.runtime.sendMessage({ type: 'clsPublished' }).catch(() => {}); } catch (x) {}
     });
   }
 

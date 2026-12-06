@@ -8,7 +8,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 let listKey = '';
 let code = '', es = null, queue = [], busy = false, waiting = false, printerOk = false, printerName = '';
-let lastPub = null; // último paquete del escáner que se publicó (para avisarle al teléfono si se imprimió)
+let lastPub = null; // último paquete del escáner que se mandó a publicar (para avisarle al teléfono cuando Core Hub lo confirme)
 let orion = []; // nombres de clientes que van como "Orion Services"
 
 // ---- Reglas de grupos ----
@@ -357,17 +357,18 @@ function connect() {
 
 function save() { chrome.storage.local.set({ queue }); }
 
-// ---- Aviso al teléfono: el label se imprimió (o no) ----
-// autoprint.js (en Core Hub) → palomita.js → aquí → ntfy (canal cls-CÓDIGO-r) → escáner del teléfono
+// ---- Aviso al teléfono: el paquete quedó PUBLICADO en Core Hub ----
+// autoprint.js (ve el cuadro verde de Core Hub) → palomita.js → aquí → ntfy (canal cls-CÓDIGO-r) → teléfono.
+// No depende de la impresión: si el label falla no importa, el paquete ya está en el sistema.
 chrome.runtime.onMessage.addListener(m => {
-  if (!m || m.type !== 'clsPrinted' || !code) return;
+  if (!m || m.type !== 'clsPublished' || !code) return;
   // ¿qué paquete era? el último publicado desde el escáner, o el que estaba esperando que le dieras a Publish
   let p = lastPub && Date.now() - lastPub.at < 5 * 60e3 ? lastPub : null;
   if (!p && pending) p = { tracking: pending.tracking, name: pending.cust ? cleanClient(pending.cust.name) : '' };
   if (!p) return; // paquete puesto a mano en Core Hub, sin el escáner: no se avisa al teléfono
   lastPub = null;
-  fetch(`https://ntfy.sh/cls-${code}-r`, { method: 'POST', body: JSON.stringify({ type: 'printed', ok: !!m.ok, tracking: p.tracking, name: p.name || '', at: Date.now() }) }).catch(() => {});
-  $('cur').insertAdjacentHTML('beforeend', m.ok ? '<br><span class="ok">Impreso ✓ (avisado al teléfono)</span>' : '<br><span class="err">No se pudo imprimir solo: toca Yes en Core Hub.</span>');
+  fetch(`https://ntfy.sh/cls-${code}-r`, { method: 'POST', body: JSON.stringify({ type: 'published', tracking: p.tracking, name: p.name || '', at: Date.now() }) }).catch(() => {});
+  $('cur').insertAdjacentHTML('beforeend', '<br><span class="ok">Publicado ✓ (avisado al teléfono)</span>');
 });
 
 // ---- Clave de la lista de clientes del escáner ----
