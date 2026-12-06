@@ -8,6 +8,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 let listKey = '';
 let code = '', es = null, queue = [], busy = false, waiting = false, printerOk = false, printerName = '';
+let lastPub = null; // último paquete del escáner que se publicó (para avisarle al teléfono si se imprimió)
 let orion = []; // nombres de clientes que van como "Orion Services"
 
 // ---- Reglas de grupos ----
@@ -188,6 +189,7 @@ async function watchPending() {
   if (st && st.tr === p.tracking) { if (st.id && st.name) p.cust = { id: st.id, name: st.name }; if (st.d) p.desc = st.d; return; }
   // el formulario ya no tiene este paquete (se publicó): guardar lo que elegiste
   pending = null;
+  if (!lastPub || lastPub.tracking !== p.tracking) lastPub = { tracking: p.tracking, name: p.cust ? cleanClient(p.cust.name) : '', at: Date.now() };
   if (p.cust && String(p.cust.id) !== String(p.autoId || '')) {
     learnChoice(p.scan, p.cust, p.desc);
     $('cur').insertAdjacentHTML('beforeend', `<br><span class="ok">Aprendido ✓ ${esc(cleanClient(p.cust.name))}</span>`);
@@ -354,6 +356,19 @@ function connect() {
 }
 
 function save() { chrome.storage.local.set({ queue }); }
+
+// ---- Aviso al teléfono: el label se imprimió (o no) ----
+// autoprint.js (en Core Hub) → palomita.js → aquí → ntfy (canal cls-CÓDIGO-r) → escáner del teléfono
+chrome.runtime.onMessage.addListener(m => {
+  if (!m || m.type !== 'clsPrinted' || !code) return;
+  // ¿qué paquete era? el último publicado desde el escáner, o el que estaba esperando que le dieras a Publish
+  let p = lastPub && Date.now() - lastPub.at < 5 * 60e3 ? lastPub : null;
+  if (!p && pending) p = { tracking: pending.tracking, name: pending.cust ? cleanClient(pending.cust.name) : '' };
+  if (!p) return; // paquete puesto a mano en Core Hub, sin el escáner: no se avisa al teléfono
+  lastPub = null;
+  fetch(`https://ntfy.sh/cls-${code}-r`, { method: 'POST', body: JSON.stringify({ type: 'printed', ok: !!m.ok, tracking: p.tracking, name: p.name || '', at: Date.now() }) }).catch(() => {});
+  $('cur').insertAdjacentHTML('beforeend', m.ok ? '<br><span class="ok">Impreso ✓ (avisado al teléfono)</span>' : '<br><span class="err">No se pudo imprimir solo: toca Yes en Core Hub.</span>');
+});
 
 // ---- Clave de la lista de clientes del escáner ----
 // El escáner del teléfono trae la lista de clientes cifrada (clientes.enc). La clave no está en GitHub:
@@ -693,6 +708,7 @@ async function fill(tab, scan, chosen) {
   // Aprender: elegiste el cliente de la lista → se guarda ya; si lo vas a poner o cambiar en Core Hub,
   // se mira qué cliente queda cuando publicas (botón naranja, falta peso, falta descripción…)
   if (scan.pickedByHand && cust) learnChoice(scan, cust, desc);
+  if (outcome === 'published') lastPub = { tracking: scan.tracking, name: cust ? cleanClient(cust.name) : '', at: Date.now() };
   if (outcome !== 'published') pending = { tabId: tab.id, tracking: scan.tracking, scan, autoId: cust ? (scan.pickedByHand ? '' : String(cust.id)) : '', cust: cust ? { id: cust.id, name: cust.name } : null, desc, at: Date.now() };
   if (pending && scan.pickedByHand) pending.autoId = String(cust.id); // ya se aprendió; solo si lo cambias en Core Hub
   const msg = {

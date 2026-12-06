@@ -11,25 +11,36 @@
   const mark = id => { try { sessionStorage.setItem(PRINTED, JSON.stringify(done().concat(id).slice(-50))); } catch (e) {} };
   const palomita = () => { try { window.postMessage({ __clsPalomita: true }, '*'); } catch (e) {} };
 
-  async function printPdf(href) {
-    const r = await fetch(href, { credentials: 'include' });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const blob = await r.blob();
-    const head = await blob.slice(0, 5).text();
-    if (head !== '%PDF-') throw new Error('no es PDF');
-    const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
-    const f = document.createElement('iframe');
-    f.style.cssText = 'position:fixed;right:0;bottom:0;width:10px;height:10px;border:0;opacity:0;pointer-events:none';
-    f.onload = () => {
-      setTimeout(() => {
-        try { f.contentWindow.focus(); f.contentWindow.print(); }
-        catch (e) { window.open(href, '_blank'); }
-        // se quita el marco un rato después (la impresión ya quedó en cola)
-        setTimeout(() => { f.remove(); URL.revokeObjectURL(url); }, 60000);
-      }, 300);
-    };
-    f.src = url;
-    document.body.appendChild(f);
+  // Avisa a la extensión (palomita.js → panel → teléfono) si el label salió a la impresora o no
+  const printed = ok => { try { window.postMessage({ __clsPrinted: true, ok: !!ok }, '*'); } catch (e) {} };
+
+  // Termina (resolve) cuando el label ya se mandó a la impresora; falla (reject) si no se pudo.
+  function printPdf(href) {
+    return (async () => {
+      const r = await fetch(href, { credentials: 'include' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const blob = await r.blob();
+      const head = await blob.slice(0, 5).text();
+      if (head !== '%PDF-') throw new Error('no es PDF');
+      const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
+      const f = document.createElement('iframe');
+      f.style.cssText = 'position:fixed;right:0;bottom:0;width:10px;height:10px;border:0;opacity:0;pointer-events:none';
+      await new Promise((ok, bad) => {
+        const t = setTimeout(() => bad(new Error('el PDF no cargó')), 20000);
+        f.onload = () => {
+          clearTimeout(t);
+          setTimeout(() => {
+            // print() espera hasta que Chrome manda el trabajo a la impresora (con --kiosk-printing es inmediato)
+            try { f.contentWindow.focus(); f.contentWindow.print(); ok(); }
+            catch (e) { bad(e); }
+            // se quita el marco un rato después (la impresión ya quedó en cola)
+            setTimeout(() => { f.remove(); URL.revokeObjectURL(url); }, 60000);
+          }, 300);
+        };
+        f.src = url;
+        document.body.appendChild(f);
+      });
+    })();
   }
 
   function check() {
@@ -46,8 +57,8 @@
     note.textContent = 'Imprimiendo el label…';
     if (box) box.appendChild(note);
     printPdf(a.href)
-      .then(() => { note.textContent = 'Label enviado a la impresora ✓'; })
-      .catch(() => { note.textContent = 'No pude imprimir solo: toca Yes.'; a.dataset.clsDone = ''; });
+      .then(() => { note.textContent = 'Label enviado a la impresora ✓'; printed(true); })
+      .catch(() => { note.textContent = 'No pude imprimir solo: toca Yes.'; a.dataset.clsDone = ''; printed(false); });
   }
 
   // Versión vieja del aviso (ventanita del navegador o SweetAlert): aceptar "imprimir"

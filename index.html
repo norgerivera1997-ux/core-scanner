@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Core Logistic Scanner</title>
-<script src="i18n.js?v=1"></script>
+<script src="i18n.js?v=2"></script>
 <style>
 :root{--bg:#0f1720;--card:#18232f;--ink:#eef3f7;--mut:#93a4b3;--acc:#ff7a1a;--ok:#2fbf71;--bad:#ff5a5a}
 *{box-sizing:border-box}
@@ -100,6 +100,15 @@ body.weighOk .scaleBox{box-shadow:0 0 0 2000px rgba(0,120,50,.35)}
 .micBadge.phone{background:rgba(255,193,7,.25);color:#ffd23f}
 .micBadge:empty{display:none}
 #autobar .micBadge{display:inline-block;margin:6px 0 0}
+/* palomita grande "IMPRESO" cuando la PC confirma que el label salió a la impresora */
+#printOk{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;pointer-events:none;opacity:0;transition:opacity .2s}
+#printOk.on{opacity:1}
+#printOk .box{background:#16a34a;color:#fff;border-radius:28px;padding:26px 30px;text-align:center;box-shadow:0 14px 50px rgba(0,0,0,.5);transform:scale(.7);transition:transform .25s cubic-bezier(.2,1.6,.4,1);max-width:88vw}
+#printOk.on .box{transform:scale(1)}
+#printOk.bad .box{background:#dc2626}
+#printOk svg{width:130px;height:130px;display:block;margin:0 auto 10px}
+#printOk b{display:block;font-size:40px;font-weight:800;line-height:1.05}
+#printOk small{display:block;font-size:17px;margin-top:8px;opacity:.95;word-break:break-all}
 </style>
 </head>
 <body>
@@ -566,12 +575,45 @@ const FORMATS = ['Code128', 'Code39', 'ITF', 'EAN-13', 'UPC-A', 'DataMatrix', 'Q
 for (const [n, id] of Object.entries(CLS.SUPPLIERS)) $('sup').insertAdjacentHTML('beforeend', `<option value="${id}">${n}</option>`);
 $('sup').insertAdjacentHTML('afterbegin', '<option value="">— elegir —</option>');
 
+// ===== Palomita "IMPRESO": la extensión de la PC avisa cuando el label salió a la impresora =====
+// Canal propio (cls-CÓDIGO-r) para no mezclarlo con los escaneos. Solo se muestra para paquetes
+// que mandó ESTE teléfono (por si hay varios teléfonos emparejados con la misma PC).
+const sentRecent = [];
+let prES = null, prCode = '', prTimer = null;
+function listenPrinted() {
+  if (!code || (prES && prCode === code && prES.readyState !== 2)) return;
+  if (prES) prES.close();
+  prCode = code;
+  prES = new EventSource('https://ntfy.sh/cls-' + code + '-r/sse');
+  prES.onmessage = e => {
+    try {
+      const d = JSON.parse(e.data); if (d.event !== 'message') return;
+      const m = JSON.parse(d.message);
+      if (m.type !== 'printed' || (m.tracking && !sentRecent.includes(m.tracking))) return;
+      showPrinted(m);
+    } catch (x) {}
+  };
+}
+// en iPhone la conexión se corta al bloquear la pantalla o cambiar de app: se vuelve a abrir al regresar
+document.addEventListener('visibilitychange', () => { if (!document.hidden) listenPrinted(); });
+function showPrinted(m) {
+  const el = $('printOk');
+  el.classList.toggle('bad', !m.ok);
+  $('printOkTitle').textContent = m.ok ? 'IMPRESO' : 'NO SE IMPRIMIÓ';
+  $('printOkMark').setAttribute('d', m.ok ? 'M14 27l8 8 16-17' : 'M17 17l18 18M35 17L17 35');
+  $('printOkMark').setAttribute('stroke', m.ok ? '#16a34a' : '#dc2626');
+  $('printOkSub').textContent = m.ok ? [m.name, m.tracking].filter(Boolean).join(' · ') : 'Revisa la PC y toca Yes en Core Hub.';
+  el.classList.remove('on'); void el.offsetWidth; el.classList.add('on');
+  beep();
+  clearTimeout(prTimer); prTimer = setTimeout(() => el.classList.remove('on'), m.ok ? 2500 : 5000);
+}
+
 function show() {
   $('pair').classList.toggle('hidden', !!code);
   $('app').classList.toggle('hidden', !code);
   $('pc').textContent = code;
   $('kCount').textContent = known.length;
-  if (code) { startCam(); loadClientList().then(loadShared); }
+  if (code) { startCam(); loadClientList().then(loadShared); listenPrinted(); }
 }
 
 // ===== Lista de clientes incorporada =====
@@ -1080,6 +1122,7 @@ $('send').onclick = async () => {
   try {
     const r = await fetch('https://ntfy.sh/cls-' + code, { method: 'POST', body: JSON.stringify(msg) });
     if (!r.ok) throw new Error('HTTP ' + r.status);
+    sentRecent.push(msg.tracking); if (sentRecent.length > 30) sentRecent.shift();
     learnName(msg.search);
     scaleRecord(msg.weightRaw);
     lastAutoAt = Date.now();
@@ -1508,5 +1551,6 @@ drawAuto();
 show();
 }
 </script>
+<div id="printOk" aria-live="polite"><div class="box"><svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="25" fill="#fff"/><path id="printOkMark" d="M14 27l8 8 16-17" fill="none" stroke="#16a34a" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg><b id="printOkTitle">IMPRESO</b><small id="printOkSub"></small></div></div>
 </body>
 </html>
