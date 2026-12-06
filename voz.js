@@ -160,8 +160,10 @@
       const S = root.speechSynthesis;
       if (!S) return go();
       S.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = 'es-US'; u.rate = 1.05;
+      // con la pantalla en inglés (🌐 English) el aviso se dice en inglés
+      const L = root.CLSi18n, en = !!(L && L.lang() === 'en');
+      const u = new SpeechSynthesisUtterance(en ? L.t(text) : text);
+      u.lang = en ? 'en-US' : 'es-US'; u.rate = 1.05;
       u.onend = () => setTimeout(go, 150); u.onerror = go;
       S.speak(u);
       setTimeout(go, 2500); // por si el teléfono no avisa que terminó
