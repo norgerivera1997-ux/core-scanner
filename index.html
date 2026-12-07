@@ -325,17 +325,18 @@ async function ocrLoop() {
       // reflejo de la linterna y de lejos; sin contraste gana con la etiqueta inclinada y con mucho granulado.
       // Juntando las dos se leyó bien bastante más que con una sola.
       const plain = contrastOn && !flip && Math.floor(acc.ocrN / 2) % 2 === 1;
-      const img = rotate(grab(2400, plain), turn + (flip ? 180 : 0));
-      let text = '';
-      if (flip) {
-        acc.ocrN++;
-        text = (await worker.recognize(prepForOCR(img), { rotateAuto: true })).data.text;
-        if (!paused && gen === ocrGen && text.trim()) addTrkText(text);
-      } else if (acc.ocrN++ % 2) {
-        // una vez sí y otra no: blanco y negro y "texto suelto" (mejor con sombra o letras regadas)
-        await worker.setParameters({ tessedit_pageseg_mode: '11' });
-        try { text = (await worker.recognize(prepBW(img), { rotateAuto: true })).data.text; } finally { await worker.setParameters({ tessedit_pageseg_mode: '3' }); }
-      } else text = (await worker.recognize(prepForOCR(img), { rotateAuto: true })).data.text;
+      const g = grab(2400, plain), img = rotate(g, turn + (flip ? 180 : 0));
+      let text = '', p = null;
+      try {
+        if (flip) {
+          acc.ocrN++;
+          text = await recog(p = prepForOCR(img));
+          if (!paused && gen === ocrGen && text.trim()) addTrkText(text);
+        } else if (acc.ocrN++ % 2) {
+          // una vez sí y otra no: blanco y negro y "texto suelto" (mejor con sombra o letras regadas)
+          text = await recog(p = prepBW(img), '11');
+        } else text = await recog(p = prepForOCR(img));
+      } finally { freeCanvas(g, img, p); }
       if (!flip && !paused && gen === ocrGen && text.trim()) addText(text);
     } catch (e) {}
     ocrBusy = false;
@@ -479,13 +480,16 @@ async function nightCam() {
     }
   } catch (e) {}
 }
+// Memoria de trabajo reutilizable (pedir arreglos grandes nuevos en cada foto atasca el iPhone)
+const _scr = {};
+function scratch(key, T, n) { let a = _scr[key]; if (!a || a.length < n || a.length > n * 4) a = _scr[key] = new T(n); return a.length === n ? a : a.subarray(0, n); }
 // ===== Modo 1 · Contraste =====
 // Deja la foto casi en blanco y negro: el papel sale blanco y la letra negra, comparando cada punto
 // con lo que tiene alrededor (así una sombra o el reflejo de la linterna no tapan la letra).
 function contrastEnhance(c) {
   const x = c.getContext('2d', { willReadFrequently: true });
   const w = c.width, h = c.height, im = x.getImageData(0, 0, w, h), d = im.data, n = w * h;
-  const L = new Uint8Array(n), hist = new Uint32Array(256);
+  const L = scratch('cL', Uint8Array, n), hist = new Uint32Array(256);
   for (let i = 0, j = 0; j < n; i += 4, j++) { const g = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8; L[j] = g; hist[g]++; }
   // 1) estira el contraste de toda la foto (con poca luz todo queda gris)
   let lo = 0, hi = 255, a = 0;
@@ -494,7 +498,8 @@ function contrastEnhance(c) {
   const span = Math.max(32, hi - lo);
   for (let j = 0; j < n; j++) { const v = (L[j] - lo) * 255 / span; L[j] = v < 0 ? 0 : v > 255 ? 255 : v; }
   // 2) promedio de la zona alrededor de cada punto (imagen integral = rápido)
-  const W = w + 1, I = new Uint32Array(W * (h + 1));
+  const W = w + 1, I = scratch('cI', Uint32Array, W * (h + 1));
+  I.fill(0);
   for (let yy = 0; yy < h; yy++) { let row = 0; for (let xx = 0; xx < w; xx++) { row += L[yy * w + xx]; I[(yy + 1) * W + xx + 1] = I[yy * W + xx + 1] + row; } }
   const r = Math.max(8, Math.round(Math.min(w, h) / 20));
   // 3) más claro que su zona → blanco; más oscuro → negro
@@ -824,8 +829,7 @@ async function startCam() {
   } catch (e) { st('No pude abrir la cámara: ' + e.message, 'err'); }
   if (!worker) {
     st('Preparando el lector de texto…');
-    worker = await Tesseract.createWorker('eng');
-    try { await worker.setParameters({ preserve_interword_spaces: '1' }); } catch (e) {}
+    await restartWorker();
     st('Listo. Si se ve toda la etiqueta, la lee de una vez; si no, pasa la cámara por el código de barras y luego por el nombre y los va juntando poco a poco.', 'good');
   }
   try { if (localStorage.getItem('cls_torch') === '1' && !torchOn) setTorch(true); } catch (e) {}
@@ -834,6 +838,35 @@ async function startCam() {
   if (!looping) { looping = true; liveLoop(); ocrLoop(); }
 }
 
+// iPhone tiene un límite de memoria para fotos (canvas). Si no se sueltan, se llena y el escáner se congela.
+// Poner el tamaño en 0 libera esa memoria al momento.
+function freeCanvas(...cs) { for (const c of new Set(cs)) if (c && c.getContext) { try { c.width = 0; c.height = 0; } catch (e) {} } }
+// Si el lector de texto se queda pegado (pasa en iPhone con poca memoria), se reinicia solo en vez de congelar todo
+const OCR_MAX_MS = 15000;
+let workerStarting = null;
+async function restartWorker() {
+  if (workerStarting) return workerStarting;
+  const old = worker; worker = null;
+  try { if (old) old.terminate(); } catch (e) {}
+  workerStarting = (async () => {
+    try { const w = await Tesseract.createWorker('eng'); try { await w.setParameters({ preserve_interword_spaces: '1' }); } catch (e) {} worker = w; }
+    catch (e) {}
+    workerStarting = null;
+  })();
+  return workerStarting;
+}
+function recog(canvas, pageseg) {
+  const w = worker;
+  if (!w) return Promise.resolve('');
+  const job = (async () => {
+    if (pageseg) await w.setParameters({ tessedit_pageseg_mode: pageseg });
+    try { return (await w.recognize(canvas, { rotateAuto: true })).data.text; }
+    finally { if (pageseg) await w.setParameters({ tessedit_pageseg_mode: '3' }); }
+  })();
+  let t;
+  const timeout = new Promise((_, no) => { t = setTimeout(() => no(new Error('ocr-timeout')), OCR_MAX_MS); });
+  return Promise.race([job, timeout]).catch(e => { if (e && e.message === 'ocr-timeout' && worker === w) restartWorker(); return ''; }).finally(() => clearTimeout(t));
+}
 // Copia el cuadro de la cámara a un canvas (achicado a maxSide si hace falta)
 // noContrast = la misma foto sin Modo 1 (con Modo 1 encendido se lee una vez con y otra sin, y se queda lo mejor)
 function grab(maxSide, noContrast) {
@@ -844,6 +877,7 @@ function grab(maxSide, noContrast) {
   c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
   let out = nightOn ? nightEnhance(c) : c; // Modo 2 primero aclara…
   if (contrastOn && !noContrast) out = contrastEnhance(out); // …y Modo 1 deja blanco y negro
+  if (out !== c) freeCanvas(c);
   return out;
 }
 
@@ -883,14 +917,14 @@ async function decode(canvas, allowSlow) {
     } catch (e) {}
   }
   // Etiqueta en diagonal: el lector solo prueba giros de 90°, así que giramos la foto 20° y 40° a cada lado
+  let small = canvas;
   if (!out.length && allowSlow && W && W.readBarcodes) {
     const k0 = Math.min(1, 1800 / Math.max(canvas.width, canvas.height));
-    let small = canvas;
     if (k0 < 1) { small = document.createElement('canvas'); small.width = Math.round(canvas.width * k0); small.height = Math.round(canvas.height * k0); small.getContext('2d').drawImage(canvas, 0, 0, small.width, small.height); }
     for (const k of [20, -20, 40, -40]) {
       try {
         const rc = rotate(small, k);
-        const rs = await W.readBarcodes(rc.getContext('2d').getImageData(0, 0, rc.width, rc.height), { formats: FORMATS, tryHarder: true, tryRotate: true, maxNumberOfSymbols: 12 });
+        let rs; try { rs = await W.readBarcodes(rc.getContext('2d').getImageData(0, 0, rc.width, rc.height), { formats: FORMATS, tryHarder: true, tryRotate: true, maxNumberOfSymbols: 12 }); } finally { freeCanvas(rc); }
         let best = null;
         for (const r of rs) if (r.text && r.isValid !== false) {
           out.push(r.text);
@@ -901,6 +935,7 @@ async function decode(canvas, allowSlow) {
       } catch (e) {}
     }
   }
+  if (small !== canvas) freeCanvas(small);
   if (!out.length && allowSlow && window.ZXing) out.push(...readBarcodesJS(canvas));
   return out;
 }
@@ -914,10 +949,17 @@ function recentCodes(win) {
 
 // Lee códigos sin parar mientras apuntas y va juntando el tracking; el nombre lo junta ocrLoop()
 async function liveLoop() {
+  let next = 200;
+  try { next = await liveStep(); } catch (e) { next = 400; } // un error no puede apagar el escáner
+  setTimeout(liveLoop, next);
+}
+async function liveStep() {
   const v = $('v');
   if (!paused && v.videoWidth && window.ZXingWASM) {
-    const codes = await decode(grab(1600), false);
-    if (paused) { setTimeout(liveLoop, 200); return; }
+    const g = grab(1600);
+    let codes;
+    try { codes = await decode(g, false); } finally { freeCanvas(g); }
+    if (paused) return 200;
     const now = Date.now();
     if (lastOrient !== null) { liveOrient = lastOrient; liveOrientAt = now; }
     for (const c of codes) seen.set(c, now);
@@ -944,14 +986,14 @@ async function liveLoop() {
     if ((acc.trk || acc.name || acc.codes.size) && now - acc.lastAct > 12000) accReset();
     drawLive();
     if (acc.trk && acc.nameOk) {
-      if (auto) { finishFromAcc(); setTimeout(liveLoop, 200); return; }
+      if (auto) { finishFromAcc(); return 200; }
     } else if (auto && acc.trk && now - acc.trkAt > NAME_WAIT) {
       // el nombre no salió claro: foto completa como antes (también usa lo ya juntado)
       autoShot = true; $('shot').onclick();
     }
   }
   // con el tracking ya listo, el código de barras se revisa más despacio para dejarle el procesador al lector del nombre
-  setTimeout(liveLoop, acc.trk && !acc.nameOk ? 450 : 200);
+  return acc.trk && !acc.nameOk ? 450 : 200;
 }
 
 // Prepara la foto para el lector de texto: recorta bordes, gris, más contraste, tamaño ideal
@@ -996,6 +1038,7 @@ function prepBW(src) {
   }
   for (let i = 0; i < d.length; i += 4) { const g = d[i] > th ? 255 : 0; d[i] = d[i + 1] = d[i + 2] = g; }
   x.putImageData(im, 0, 0);
+  freeCanvas(c);
   return b;
 }
 
@@ -1017,6 +1060,7 @@ function readBarcodesJS(canvas) {
   const r = document.createElement('canvas'); r.width = canvas.height; r.height = canvas.width;
   const x = r.getContext('2d'); x.translate(r.width, 0); x.rotate(Math.PI / 2); x.drawImage(canvas, 0, 0);
   tryIt(r);
+  freeCanvas(r);
   return [...out];
 }
 
@@ -1126,12 +1170,12 @@ $('shot').onclick = async () => {
   const codes = [...new Set([...recentCodes(win), ...acc.codes, ...(await decode(c, true))])];
   if (id !== scanId) return;
   ocrGen++;
-  while (ocrBusy) await new Promise(ok => setTimeout(ok, 60));
+  for (let w0 = Date.now(); ocrBusy && Date.now() - w0 < OCR_MAX_MS + 1000;) await new Promise(ok => setTimeout(ok, 60));
   if (id !== scanId) return;
   // Enderezar la foto según el código de barras (sirve con el teléfono girado o en diagonal)
   let turn = lastOrient ? -lastOrient : 0;
   let upright = rotate(c, turn);
-  const ocr = worker.recognize(prepForOCR(upright), { rotateAuto: true }).then(r => r.data.text).catch(() => '');
+  const ocr = recog(prepForOCR(upright));
   // mostrar ya el tracking; el nombre llega después
   fill(acc.trk ? accResult() : CLS.parseLabel(codes, accText()));
   // no volver a escanear solo este mismo paquete mientras siga frente a la cámara
@@ -1151,7 +1195,7 @@ $('shot').onclick = async () => {
       for (const extra of [90, 270, 180]) {
         st('Escribe el peso. Probando la etiqueta en otro ángulo…');
         const img = rotate(c, turn + extra);
-        const t = await worker.recognize(prepForOCR(img), { rotateAuto: true }).then(r => r.data.text).catch(() => '');
+        const t = await recog(prepForOCR(img));
         if (id !== scanId) return;
         const rr = CLS.parseLabel(codes, t, { known, groups: kGroups, aliases: aliasList }), sc = textScore(rr, t);
         if (sc > best.sc) best = { sc, text: t, turn: turn + extra, img };
@@ -1165,7 +1209,7 @@ $('shot').onclick = async () => {
   // Modo 1 encendido y algo no salió claro: leer la misma foto sin Modo 1 y quedarse con lo mejor de las dos
   if (cPlain && (r.nameScore < 2.5 || !r.tracking || r.trkBad) && !r.msGroup && r.search !== 'CoreONE') {
     st('Escribe el peso. Leyendo la foto sin contraste…');
-    const tp = await worker.recognize(prepForOCR(rotate(cPlain, turn)), { rotateAuto: true }).then(x => x.data.text).catch(() => '');
+    const tp = await recog(prepForOCR(rotate(cPlain, turn)));
     if (id !== scanId) return;
     if (tp.trim()) {
       const rp = CLS.parseLabel(codes, tp, { known, groups: kGroups, aliases: aliasList });
@@ -1181,11 +1225,7 @@ $('shot').onclick = async () => {
   if (r.nameScore < 2.5 && !r.msGroup && r.search !== 'CoreONE') {
     st('Escribe el peso. Leyendo el nombre otra vez con más detalle…');
     let text2 = '';
-    try {
-      await worker.setParameters({ tessedit_pageseg_mode: '11' });
-      text2 = (await worker.recognize(prepBW(upright), { rotateAuto: true })).data.text;
-    } catch (e) {}
-    try { await worker.setParameters({ tessedit_pageseg_mode: '3' }); } catch (e) {}
+    try { text2 = await recog(prepBW(upright), '11'); } catch (e) {}
     if (id !== scanId) return;
     if (text2) {
       labelText += '\n' + text2;
@@ -1206,7 +1246,7 @@ $('shot').onclick = async () => {
   // Amazon sin tracking completo: buscarlo en la etiqueta amarilla (viene al revés), leyendo la foto girada
   if (!acc.trk && (!r.tracking || r.supplier === 'Amazon.com') && !/^TBA\d{12}$/.test(r.tracking || '')) {
     st('Escribe el peso. Buscando el tracking en la etiqueta amarilla…');
-    const tf = await worker.recognize(prepForOCR(rotate(upright, 180)), { rotateAuto: true }).then(x => x.data.text).catch(() => '');
+    const tf = await recog(prepForOCR(rotate(upright, 180)));
     if (id !== scanId) return;
     const rf = CLS.parseLabel(codes, tf);
     if (rf.supplier === 'Amazon.com' && /^TBA\d{12}$/.test(rf.tracking)) {
@@ -1218,7 +1258,7 @@ $('shot').onclick = async () => {
   if (!acc.trk && (!r.tracking || r.trkBad) && !FIXED_TRK.test(r.tracking || '')) {
     for (const extra of [90, 270]) {
       st('Escribe el peso. Buscando el tracking de lado…');
-      const ts = await worker.recognize(prepForOCR(rotate(upright, extra)), { rotateAuto: true }).then(x => x.data.text).catch(() => '');
+      const ts = await recog(prepForOCR(rotate(upright, extra)));
       if (id !== scanId) return;
       const rs = CLS.parseLabel(codes, ts);
       if (rs.tracking && !rs.trkBad && rs.supplier && (!r.supplier || rs.supplier === r.supplier)) { labelText += '\n' + ts; r = merge(rs, r); break; }
