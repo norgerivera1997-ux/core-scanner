@@ -618,6 +618,8 @@ function drawAuto() {
 }
 // sonido corto (en iPhone no hay vibración); el audio se activa con el primer toque en la pantalla
 let actx = null;
+// en iPhone (Safari 17+) pide que el sonido salga aunque el interruptor de silencio esté puesto
+try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
 document.addEventListener('touchend', () => { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); } catch (e) {} }, { passive: true });
 // "PING" fuerte y brillante: 2 notas rápidas hacia arriba (tipo campanita), con un compresor para que suene
 // lo más alto posible sin distorsionar. tipo 'peso' = aviso distinto (3 toques) cuando empieza a pedir el peso.
@@ -636,16 +638,46 @@ function beep(tipo) {
   try {
     if (!actx) return;
     if (actx.state === 'suspended') actx.resume();
-    if (!pingOut) {
-      const c = actx.createDynamicsCompressor(), m = actx.createGain();
-      c.threshold.value = -12; c.knee.value = 6; c.ratio.value = 12; c.attack.value = 0.001; c.release.value = 0.1;
-      m.gain.value = 1.6; c.connect(m); m.connect(actx.destination); pingOut = c;
-    }
+    if (!pingOut) beep.init();
     const t = actx.currentTime + 0.01;
     if (tipo === 'peso') { pingNote(2093, t, 0.12, 1); pingNote(1568, t + 0.13, 0.12, 1); pingNote(2093, t + 0.26, 0.22, 1); }
     else { pingNote(1568, t, 0.09, 1); pingNote(2349, t + 0.09, 0.28, 1); }
   } catch (e) {}
 }
+// CAMPANITA ALEGRE para la palomita "PUBLICADO": dura lo mismo que el cartel (2.5 s).
+// Campanita = cada nota con armónicos "de metal" (no enteros) que se apagan despacio.
+let bellBus = null;
+function bellNote(out, f, t0, dur, vol) {
+  [[1, vol], [2.76, vol * 0.35], [5.4, vol * 0.15], [2, vol * 0.25]].forEach(([r, v]) => {
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(f * r, t0);
+    const d = dur / Math.sqrt(r); // los armónicos altos se apagan antes, como una campana real
+    g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(v, t0 + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + d);
+    o.connect(g); g.connect(out); o.start(t0); o.stop(t0 + d + 0.05);
+  });
+}
+function chime(total) {
+  try {
+    if (!actx) return;
+    if (actx.state === 'suspended') actx.resume();
+    if (!pingOut) beep.init();
+    // si llega otro "publicado" mientras suena, el anterior se apaga rápido y empieza el nuevo
+    const t = actx.currentTime + 0.01;
+    if (bellBus) { const b = bellBus; b.gain.cancelScheduledValues(t); b.gain.setValueAtTime(b.gain.value, t); b.gain.linearRampToValueAtTime(0, t + 0.06); setTimeout(() => b.disconnect(), 200); }
+    const bus = actx.createGain(); bus.connect(pingOut); bellBus = bus;
+    bus.gain.setValueAtTime(1, t);
+    // melodía alegre hacia arriba (Do-Mi-Sol-Do), repique, y una última nota larga que se apaga al cerrar el cartel
+    const N = [[1047, 0], [1319, 0.12], [1568, 0.24], [2093, 0.36], [1568, 0.62], [2093, 0.74], [2637, 0.86], [2093, 1.2]];
+    N.forEach(([f, at], i) => bellNote(bus, f, t + at, i === N.length - 1 ? total - at : 0.9, i === N.length - 1 ? 0.9 : 0.7));
+    bus.gain.setValueAtTime(1, t + total - 0.3); bus.gain.linearRampToValueAtTime(0, t + total);
+  } catch (e) {}
+}
+beep.init = function () {
+  const c = actx.createDynamicsCompressor(), m = actx.createGain();
+  c.threshold.value = -12; c.knee.value = 6; c.ratio.value = 12; c.attack.value = 0.001; c.release.value = 0.1;
+  m.gain.value = 1.6; c.connect(m); m.connect(actx.destination); pingOut = c;
+};
 // Tamaño y posición del código de barras lineal más largo del cuadro
 function geomOf(r, W, H) {
   const p = r.position; if (!p || !p.topLeft || !p.topRight) return null;
@@ -690,8 +722,10 @@ function showPublished(m) {
   const el = $('printOk');
   $('printOkSub').textContent = [m.name, m.tracking].filter(Boolean).join(' · ');
   el.classList.remove('on'); void el.offsetWidth; el.classList.add('on');
-  beep();
-  clearTimeout(prTimer); prTimer = setTimeout(() => el.classList.remove('on'), 2500);
+  const DUR = 2500; // cartel y campanita duran lo mismo
+  if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
+  chime(DUR / 1000);
+  clearTimeout(prTimer); prTimer = setTimeout(() => el.classList.remove('on'), DUR);
 }
 
 function show() {
