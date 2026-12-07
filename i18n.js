@@ -13,6 +13,8 @@
     'Ej: K7Q2M9XW4T': 'E.g.: K7Q2M9XW4T',
     'Guardar': 'Save',
     'PUBLICADO': 'PUBLISHED',
+    'Último publicado': 'Last published',
+    'Esperando el primer paquete publicado…': 'Waiting for the first published package…',
     '✅ Aviso de publicado: SÍ': '✅ Published alert: ON',
     '✅ Aviso de publicado: NO': '✅ Published alert: OFF',
     'Sale una palomita verde cuando la PC publica el paquete en Core Hub.': 'A green check shows up when the PC publishes the package in Core Hub.',

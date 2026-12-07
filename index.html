@@ -103,14 +103,18 @@ body.weighOk .scaleBox{box-shadow:0 0 0 2000px rgba(0,120,50,.35)}
 .micBadge.phone{background:rgba(255,193,7,.25);color:#ffd23f}
 .micBadge:empty{display:none}
 #autobar .micBadge{display:inline-block;margin:6px 0 0}
-/* palomita grande "PUBLICADO" cuando la PC confirma que Core Hub publicó el paquete */
-#printOk{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;pointer-events:none;opacity:0;transition:opacity .2s}
-#printOk.on{opacity:1}
-#printOk .box{background:#16a34a;color:#fff;border-radius:28px;padding:26px 30px;text-align:center;box-shadow:0 14px 50px rgba(0,0,0,.5);transform:scale(.7);transition:transform .25s cubic-bezier(.2,1.6,.4,1);max-width:88vw}
-#printOk.on .box{transform:scale(1)}
-#printOk svg{width:130px;height:130px;display:block;margin:0 auto 10px}
-#printOk b{display:block;font-size:40px;font-weight:800;line-height:1.05}
-#printOk small{display:block;font-size:17px;margin-top:8px;opacity:.95;word-break:break-all}
+/* Aviso "PUBLICADO": franja DEBAJO de la cámara (no tapa la imagen ni la toca).
+   Siempre ocupa el mismo alto mientras el aviso está en SÍ, así nada se mueve de lugar cuando aparece. */
+#printOk{display:flex;align-items:center;gap:10px;margin-top:8px;min-height:52px;padding:6px 12px;border-radius:12px;background:#1b2330;color:var(--mut);box-sizing:border-box;transition:background-color .2s,color .2s}
+#printOk.hidden{display:none}
+#printOk svg{width:30px;height:30px;flex:none;opacity:.35}
+#printOk .txt{min-width:0;flex:1}
+#printOk b{display:block;font-size:15px;font-weight:800;line-height:1.1}
+#printOk small{display:block;font-size:13px;opacity:.9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#printOk.on{background:#16a34a;color:#fff}
+#printOk.on svg{opacity:1}
+#printOk.on small{color:#fff}
+#printOk.on b{font-size:22px}
 </style>
 </head>
 <body>
@@ -125,6 +129,7 @@ body.weighOk .scaleBox{box-shadow:0 0 0 2000px rgba(0,120,50,.35)}
 
 <div id="app" class="hidden">
   <div class="cam"><video id="v" playsinline muted autoplay></video><div class="frame"></div><button type="button" class="torch" id="torch" title="Linterna">🔦</button><div class="live" id="live">Buscando código de barras…</div><div id="scaleUi" class="hidden"><div class="scaleBanner" id="scaleBanner">⚖️ PESO<small>Apunta la cámara al número de la báscula</small></div><div class="scaleBox" id="scaleBox"></div><div class="idBox empty" id="scaleId"><div class="idName" id="scaleIdName"></div><div class="idTrk" id="scaleIdTrk"></div></div><button type="button" class="scaleManual" id="scaleManual">⌨️ Escribir a mano</button><canvas class="scaleTest" id="scaleTest"></canvas></div><div id="voiceUi" class="voiceUi hidden"><div class="voiceBig" id="voiceBig">🎤</div><div class="voiceSub" id="voiceSub"></div><div class="micBadge" id="micBadge"></div><div class="voiceMic" id="voiceMic">🎙️</div><div class="voiceTxt" id="voiceTxt"></div><div class="row"><button type="button" id="voiceTap">🎤 Volver a escuchar</button><button type="button" id="voiceType">⌨️ Escribir a mano</button></div></div></div>
+  <div id="printOk" aria-live="polite"><svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="25" fill="#fff"/><path d="M14 27l8 8 16-17" fill="none" stroke="#16a34a" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg><div class="txt"><b id="printOkTitle">Último publicado</b><small id="printOkSub">Esperando el primer paquete publicado…</small></div></div>
   <button class="main" id="shot">Escanear etiqueta</button>
   <div class="autobar" id="autobar"></div>
   <div class="status" id="st"></div>
@@ -616,7 +621,7 @@ function drawAuto() {
   bar.insertAdjacentHTML('beforeend', nightOn ? '<span>Aclara la imagen con poca luz para leer la etiqueta sin la linterna (ahorra batería).</span>' : '');
   const pb = document.createElement('button'); pb.type = 'button';
   pb.textContent = pubOkOn ? '✅ Aviso de publicado: SÍ' : '✅ Aviso de publicado: NO'; if (pubOkOn) pb.className = 'sel';
-  pb.onclick = () => { pubOkOn = !pubOkOn; try { localStorage.setItem('cls_pubok', pubOkOn ? '1' : '0'); } catch (e) {} if (!pubOkOn) $('printOk').classList.remove('on'); drawAuto(); };
+  pb.onclick = () => { pubOkOn = !pubOkOn; try { localStorage.setItem('cls_pubok', pubOkOn ? '1' : '0'); } catch (e) {} drawPubBar(); drawAuto(); };
   bar.appendChild(pb);
   bar.insertAdjacentHTML('beforeend', pubOkOn ? '<span>Sale una palomita verde cuando la PC publica el paquete en Core Hub.</span>' : '');
 }
@@ -624,7 +629,7 @@ function drawAuto() {
 let actx = null;
 // en iPhone (Safari 17+) pide que el sonido salga aunque el interruptor de silencio esté puesto
 try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
-document.addEventListener('touchend', () => { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); } catch (e) {} }, { passive: true });
+document.addEventListener('touchend', () => { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); if (!bellBuf) renderBell(2.5); } catch (e) {} }, { passive: true });
 // "PING" fuerte y brillante: 2 notas rápidas hacia arriba (tipo campanita), con un compresor para que suene
 // lo más alto posible sin distorsionar. tipo 'peso' = aviso distinto (3 toques) cuando empieza a pedir el peso.
 let pingOut = null;
@@ -661,22 +666,36 @@ function bellNote(out, f, t0, dur, vol) {
     o.connect(g); g.connect(out); o.start(t0); o.stop(t0 + d + 0.05);
   });
 }
+// La campanita se "graba" UNA sola vez en memoria y después solo se reproduce esa grabación
+// (antes se armaban ~32 osciladores en vivo por cada aviso, mientras la cámara estaba trabajando).
+let bellBuf = null, bellBufDur = 0, bellBusy = false, bellSrc = null;
+function renderBell(total) {
+  if (bellBusy || !window.OfflineAudioContext) return;
+  bellBusy = true;
+  try {
+    const rate = 22050, off = new OfflineAudioContext(1, Math.ceil(rate * (total + 0.1)), rate);
+    const bus = off.createGain(); bus.connect(off.destination);
+    bus.gain.setValueAtTime(0.55, 0); bus.gain.setValueAtTime(0.55, total - 0.3); bus.gain.linearRampToValueAtTime(0, total);
+    const N = [[1047, 0], [1319, 0.12], [1568, 0.24], [2093, 0.36], [1568, 0.62], [2093, 0.74], [2637, 0.86], [2093, 1.2]];
+    const real = actx; actx = off; // bellNote usa actx para crear los sonidos
+    try { N.forEach(([f, at], i) => bellNote(bus, f, at + 0.01, i === N.length - 1 ? total - at : 0.9, i === N.length - 1 ? 0.9 : 0.7)); }
+    finally { actx = real; }
+    off.startRendering().then(b => { bellBuf = b; bellBufDur = total; }).catch(() => {}).finally(() => { bellBusy = false; });
+  } catch (e) { bellBusy = false; }
+}
 function chime(total) {
   try {
     if (!actx) return;
     if (actx.state === 'suspended') actx.resume();
     if (!pingOut) beep.init();
-    // si llega otro "publicado" mientras suena, el anterior se apaga rápido y empieza el nuevo
-    const t = actx.currentTime + 0.01;
-    if (bellBus) { const b = bellBus; b.gain.cancelScheduledValues(t); b.gain.setValueAtTime(b.gain.value, t); b.gain.linearRampToValueAtTime(0, t + 0.06); setTimeout(() => b.disconnect(), 200); }
-    const bus = actx.createGain(); bus.connect(pingOut); bellBus = bus;
-    bus.gain.setValueAtTime(1, t);
-    // melodía alegre hacia arriba (Do-Mi-Sol-Do), repique, y una última nota larga que se apaga al cerrar el cartel
-    const N = [[1047, 0], [1319, 0.12], [1568, 0.24], [2093, 0.36], [1568, 0.62], [2093, 0.74], [2637, 0.86], [2093, 1.2]];
-    N.forEach(([f, at], i) => bellNote(bus, f, t + at, i === N.length - 1 ? total - at : 0.9, i === N.length - 1 ? 0.9 : 0.7));
-    bus.gain.setValueAtTime(1, t + total - 0.3); bus.gain.linearRampToValueAtTime(0, t + total);
+    if (!bellBuf || bellBufDur !== total) { renderBell(total); return; } // la primera vez se prepara (sin sonar) y queda lista
+    if (bellSrc) { try { bellSrc.stop(); } catch (e) {} } // si llega otro aviso mientras suena, empieza de nuevo
+    const src = actx.createBufferSource(); src.buffer = bellBuf; src.connect(pingOut);
+    src.onended = () => { try { src.disconnect(); } catch (e) {} if (bellSrc === src) bellSrc = null; };
+    src.start(); bellSrc = src;
   } catch (e) {}
 }
+
 beep.init = function () {
   const c = actx.createDynamicsCompressor(), m = actx.createGain();
   c.threshold.value = -12; c.knee.value = 6; c.ratio.value = 12; c.attack.value = 0.001; c.release.value = 0.1;
@@ -723,20 +742,25 @@ function listenPrinted() {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) listenPrinted(); });
 function showPublished(m) {
   if (!pubOkOn) return;
+  // Solo cambia el texto y el color de la franja de abajo: no toca la cámara ni la tapa
   const el = $('printOk');
+  $('printOkTitle').textContent = 'PUBLICADO';
   $('printOkSub').textContent = [m.name, m.tracking].filter(Boolean).join(' · ');
-  el.classList.remove('on'); void el.offsetWidth; el.classList.add('on');
-  const DUR = 2500; // cartel y campanita duran lo mismo
+  el.classList.add('on');
+  const DUR = 2500; // franja verde y campanita duran lo mismo
   if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
   chime(DUR / 1000);
-  clearTimeout(prTimer); prTimer = setTimeout(() => el.classList.remove('on'), DUR);
+  clearTimeout(prTimer);
+  prTimer = setTimeout(() => { el.classList.remove('on'); $('printOkTitle').textContent = 'Último publicado'; }, DUR);
 }
+function drawPubBar() { $('printOk').classList.toggle('hidden', !pubOkOn); if (!pubOkOn) $('printOk').classList.remove('on'); }
 
 function show() {
   $('pair').classList.toggle('hidden', !!code);
   $('app').classList.toggle('hidden', !code);
   $('pc').textContent = code;
   $('kCount').textContent = known.length;
+  drawPubBar();
   if (code) { startCam(); loadClientList().then(loadShared); listenPrinted(); }
 }
 
@@ -836,6 +860,38 @@ async function startCam() {
   permTip();
   if (!looping) { looping = true; liveLoop(); ocrLoop(); }
 }
+
+// ===== Vigilante de la cámara =====
+// Si algo (un sonido, un aviso, el micrófono, una llamada, cambiar de app…) deja la imagen congelada,
+// la cámara se arregla sola: primero intenta seguir el video y, si no, la vuelve a abrir.
+let camLastT = -1, camStuckSince = 0, camFixing = false;
+async function reopenCam() {
+  if (camFixing) return; camFixing = true;
+  const v = $('v'), hadTorch = torchOn;
+  try {
+    const old = v.srcObject; v.srcObject = null;
+    if (old) old.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+    v.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 2560 }, height: { ideal: 1920 } }, audio: false });
+    try { await v.play(); } catch (e) {}
+    nightCam();
+    if (hadTorch && !scaleActive) setTorch(true, true);
+  } catch (e) {}
+  camStuckSince = 0; camLastT = -1; camFixing = false;
+}
+setInterval(() => {
+  const v = $('v'), s = v.srcObject;
+  if (!s || document.hidden || camFixing) { camStuckSince = 0; return; }
+  const tr = s.getVideoTracks()[0];
+  if (!tr || tr.readyState === 'ended') { reopenCam(); return; }
+  if (v.paused) { v.play().catch(() => {}); }
+  const now = Date.now();
+  if (tr.muted || v.currentTime === camLastT) {
+    if (!camStuckSince) camStuckSince = now;
+    else if (now - camStuckSince > 2500) reopenCam();
+  } else camStuckSince = 0;
+  camLastT = v.currentTime;
+}, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && $('v').srcObject) { camStuckSince = 0; camLastT = -1; $('v').play().catch(() => {}); } });
 
 // iPhone tiene un límite de memoria para fotos (canvas). Si no se sueltan, se llena y el escáner se congela.
 // Poner el tamaño en 0 libera esa memoria al momento.
@@ -1741,6 +1797,6 @@ drawAuto();
 show();
 }
 </script>
-<div id="printOk" aria-live="polite"><div class="box"><svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="25" fill="#fff"/><path id="printOkMark" d="M14 27l8 8 16-17" fill="none" stroke="#16a34a" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg><b id="printOkTitle">PUBLICADO</b><small id="printOkSub"></small></div></div>
+
 </body>
 </html>
