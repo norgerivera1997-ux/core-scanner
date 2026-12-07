@@ -40,6 +40,9 @@
     return n.slice(0, 12);
   }
 
+  // "WAYBILL 56 4665 8662", "Waybill No.: 5646658662", "WAYBILL #: …" (el OCR puede leer la I como 1 o L)
+  const WAYBILL_RE = new RegExp('WAYB[I1L]LL(?:\\s*(?:N[O0]\\.?|NUMBER|#))?[^0-9OQDILSBZG\\n]{0,6}(' + D + '{10,16})');
+
   // ---------- 1) Códigos de barras (lo más confiable) ----------
   function fromBarcodes(codes, T) {
     // quitar separadores invisibles de PDF417 / MaxiCode
@@ -94,7 +97,18 @@
       return { supplier: 'Fedex', tracking: t.slice(-12), review: 'Revisa que el tracking sea el TRK#' };
     }
     // DHL: el Waybill es un código de 10 dígitos
-    if (/DHL|WAYBILL/.test(T) && (t = find(/^\d{10}$/))) return { supplier: 'DHL', tracking: t };
+    // Las etiquetas de DHL traen muchos números juntos; el bueno es siempre el que va con la palabra WAYBILL.
+    // Si hay varios códigos de 10 dígitos, gana el que coincide con el número impreso junto a WAYBILL.
+    if (/DHL|WAYBILL/.test(T)) {
+      const tens = C.filter(c => /^\d{10}$/.test(c));
+      if (tens.length) {
+        const wm = T.replace(/[ \t]+/g, ' ').match(WAYBILL_RE);
+        const wb = wm ? digits(wm[1]).replace(/\D/g, '').slice(0, 10) : '';
+        if (wb && tens.includes(wb)) return { supplier: 'DHL', tracking: wb };
+        if (tens.length === 1) return { supplier: 'DHL', tracking: tens[0] };
+        return { supplier: 'DHL', tracking: tens[0], review: 'Hay varios números de DHL: revisa que sea el del Waybill' };
+      }
+    }
     // FedEx: 12 dígitos que empiezan con 38 (su tracking de siempre)
     if (!/USPS|\bUPS\b.*1Z/.test(T) && (t = find(/^(38\d{10})$/))) return { supplier: 'Fedex', tracking: t };
     // FedEx: 12 dígitos sueltos si la etiqueta dice FedEx
@@ -214,7 +228,7 @@
       }
     }
     if (/DHL|WAYBILL/.test(S) && !USPS_WORDS.test(S)) {
-      if ((m = S.match(new RegExp('WAYB[I1L]LL[^0-9OQDILSBZG]{0,6}(' + D + '{10,16})')))) {
+      if ((m = S.match(WAYBILL_RE))) {
         const n = digits(m[1]).replace(/\D/g, '');
         if (n.length >= 10) return { supplier: 'DHL', tracking: n.slice(0, 10), review: 'Waybill leído del texto, revísalo' };
       }

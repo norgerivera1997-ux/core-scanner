@@ -32,6 +32,9 @@ const cases = [
   { text: 'LASERSHIP\n1LS737123951842', sup: 'Lasership', trk: '1LS737123951842' },
   // DHL Waybill
   { text: 'DHL EXPRESS WORLDWIDE\nWAYBILL 56 4665 8662', sup: 'DHL', trk: '5646658662' },
+  // DHL: varios números juntos, el bueno es el del Waybill
+  { codes: ['1234567890', '5646658662', 'JD014600006543210987'], text: 'DHL EXPRESS\nWAYBILL 56 4665 8662', sup: 'DHL', trk: '5646658662' },
+  { text: 'DHL EXPRESS\nWaybill No.: 5646658662\nRef 1234567890', sup: 'DHL', trk: '5646658662' },
   // códigos de barras (lo más confiable) siguen mandando
   { codes: ['420330189241990422816103038419'], text: 'DHL eCommerce', sup: 'USPS', trk: '9241990422816103038419' },
   { codes: ['TBA337128845501'], text: '', sup: 'Amazon.com', trk: 'TBA337128845501' },

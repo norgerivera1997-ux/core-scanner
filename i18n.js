@@ -177,6 +177,7 @@
     'Tracking de Amazon incompleto: acerca la cámara a la etiqueta amarilla': 'Incomplete Amazon tracking: bring the camera closer to the yellow label',
     'No encontré el tracking de Veho (el código con letras y números junto al código de barras)': 'Couldn’t find the Veho tracking (the letters-and-numbers code next to the barcode)',
     'Waybill leído del texto, revísalo': 'Waybill read from the text, check it',
+    'Hay varios números de DHL: revisa que sea el del Waybill': 'There are several DHL numbers: check that it is the Waybill one',
     'No encontré el Waybill': 'Couldn’t find the Waybill',
     'No encontré el tracking': 'Couldn’t find the tracking',
     'No reconocí el transportista': 'Didn’t recognize the carrier',
