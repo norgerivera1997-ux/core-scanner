@@ -30,8 +30,18 @@
   function fedexTrk(raw) {
     let n = digits(raw).replace(/\D/g, '');
     if (n.length >= 16 && n[0] === '0') n = n.slice(4);
-    return n.length >= 12 ? n.slice(0, 12) : '';
+    if (n.length < 12) return '';
+    // si sobran números (la cajita leída como "221 |"), el tracking va al final de la línea: los últimos 12 si cuadran
+    if (n.length > 12) {
+      const first = n.slice(0, 12), lastT = n.slice(-12);
+      if (trkCheck('Fedex', lastT)) return lastT;
+      if (trkCheck('Fedex', first)) return first;
+    }
+    return n.slice(0, 12);
   }
+
+  // "WAYBILL 56 4665 8662", "Waybill No.: 5646658662", "WAYBILL #: …" (el OCR puede leer la I como 1 o L)
+  const WAYBILL_RE = new RegExp('WAYB[I1L]LL(?:\\s*(?:N[O0]\\.?|NUMBER|#))?[^0-9OQDILSBZG\\n]{0,6}(' + D + '{10,16})');
 
   // ---------- 1) Códigos de barras (lo más confiable) ----------
   function fromBarcodes(codes, T) {
@@ -87,13 +97,51 @@
       return { supplier: 'Fedex', tracking: t.slice(-12), review: 'Revisa que el tracking sea el TRK#' };
     }
     // DHL: el Waybill es un código de 10 dígitos
-    if (/DHL|WAYBILL/.test(T) && (t = find(/^\d{10}$/))) return { supplier: 'DHL', tracking: t };
+    // Las etiquetas de DHL traen muchos números juntos; el bueno es siempre el que va con la palabra WAYBILL.
+    // Si hay varios códigos de 10 dígitos, gana el que coincide con el número impreso junto a WAYBILL.
+    if (/DHL|WAYBILL/.test(T)) {
+      const tens = C.filter(c => /^\d{10}$/.test(c));
+      if (tens.length) {
+        const wm = T.replace(/[ \t]+/g, ' ').match(WAYBILL_RE);
+        const wb = wm ? digits(wm[1]).replace(/\D/g, '').slice(0, 10) : '';
+        if (wb && tens.includes(wb)) return { supplier: 'DHL', tracking: wb };
+        if (tens.length === 1) return { supplier: 'DHL', tracking: tens[0] };
+        return { supplier: 'DHL', tracking: tens[0], review: 'Hay varios números de DHL: revisa que sea el del Waybill' };
+      }
+    }
     // FedEx: 12 dígitos que empiezan con 38 (su tracking de siempre)
     if (!/USPS|\bUPS\b.*1Z/.test(T) && (t = find(/^(38\d{10})$/))) return { supplier: 'Fedex', tracking: t };
     // FedEx: 12 dígitos sueltos si la etiqueta dice FedEx
     if (/FEDEX|FED EX|TRK/.test(T) && (t = find(/^\d{12}$/))) return { supplier: 'Fedex', tracking: t };
     // Swift: el que empieza con S (por confirmar)
     if (/SWIFT/.test(T) && (t = find(/^S[A-Z0-9]{8,30}$/))) return { supplier: 'SwiftX', tracking: t, review: 'Revisa el tracking de SwiftX' };
+    return null;
+  }
+
+  // ---------- Dígito de verificación ----------
+  // FedEx (12), USPS (22) y UPS (1Z) traen al final un número que se calcula con los demás.
+  // Si no cuadra, el OCR leyó mal algún número. Devuelve true (cuadra), false (no cuadra) o null (no se sabe).
+  const BAD_CHECK = 'El tracking no pasa la verificación (algún número salió mal): revísalo o acerca la cámara';
+  function trkCheck(supplier, t) {
+    t = String(t || '').toUpperCase();
+    if (supplier === 'Fedex' && /^\d{12}$/.test(t)) {
+      const w = [1, 3, 7]; let sum = 0;
+      for (let i = 0; i < 11; i++) sum += +t[10 - i] * w[i % 3];
+      return (sum % 11) % 10 === +t[11];
+    }
+    if (supplier === 'USPS' && /^\d{22}$/.test(t)) {
+      let sum = 0;
+      for (let i = 0; i < 21; i++) sum += +t[20 - i] * (i % 2 ? 1 : 3);
+      return (10 - sum % 10) % 10 === +t[21];
+    }
+    if (supplier === 'Ups' && /^1Z[A-Z0-9]{15}\d$/.test(t)) {
+      let sum = 0;
+      for (let i = 0; i < 15; i++) {
+        const c = t[2 + i], v = /\d/.test(c) ? +c : (c.charCodeAt(0) - 63) % 10;
+        sum += i % 2 ? v * 2 : v;
+      }
+      return (10 - sum % 10) % 10 === +t[17];
+    }
     return null;
   }
 
@@ -127,7 +175,14 @@
 
   function fromText(T) {
     const S = T.replace(/[ \t]+/g, ' ');
-    let m;
+    let m, fallback = null;
+    // Un tracking leído del texto que no pasa su dígito de verificación casi seguro tiene un número mal leído:
+    // se sigue buscando otro; si no hay otro, se devuelve marcado para revisar (y el teléfono no lo da por bueno).
+    const chk = (supplier, tracking, review) => {
+      if (trkCheck(supplier, tracking) !== false) return { supplier, tracking, review };
+      if (!fallback) fallback = { supplier, tracking, review: BAD_CHECK, badCheck: true };
+      return null;
+    };
     {
       const a = amazonFromText(S);
       if (a) return a;
@@ -144,9 +199,16 @@
       rest = lead + digits(rest.slice(lead.length)).replace(/\D.*$/, '');
       if (rest.length >= 12) return { supplier: 'SpeedX', tracking: 'SPX' + rest, review: 'Tracking leído del texto, revísalo' };
     }
-    if ((m = S.match(/\b1Z ?([A-Z0-9 ]{16,22})/))) {
-      const n = m[1].replace(/\s/g, '').slice(0, 16);
-      if (n.length === 16) return { supplier: 'Ups', tracking: '1Z' + n, review: 'Tracking leído del texto, revísalo' };
+    // UPS: 1Z + 16 (6 letras/números del remitente + 10 números). El OCR lee a veces la Z como 2 ("12 A7R 942…"):
+    // eso solo se acepta si la etiqueta dice UPS o "TRACKING #". Los últimos 10 son números: O→0, I→1…
+    {
+      const upsCtx = /\bUPS\b|UNITED PARCEL|TRACKING\s*#/.test(S);
+      const re = upsCtx ? /(?:^|[^A-Z0-9])1[Z2] ?((?:[A-Z0-9] ?){16})/g : /\b1Z ?((?:[A-Z0-9] ?){16})/g;
+      while ((m = re.exec(S))) {
+        const n = m[1].replace(/\s/g, '');
+        const fixed = n.slice(0, 6) + digits(n.slice(6));
+        if (/^[A-Z0-9]{6}\d{10}$/.test(fixed) && (/[A-Z]/.test(n.slice(0, 6)) || upsCtx)) { const _r = chk('Ups', '1Z' + fixed, 'Tracking leído del texto, revísalo'); if (_r) return _r; }
+      }
     }
     // Veho impreso: letras a-f y números juntos (ej. b22f65817baa581bb); el OCR puede leer la b como 6 o la f como t.
     if (/VEH[O0]/.test(S)) {
@@ -162,11 +224,11 @@
       const re = new RegExp('(?:^|[^0-9])(9 ?2 ?4 ?1(?: ?' + D + '){16} ?1 ?9)(?![0-9])', 'g');
       while ((m = re.exec(S))) {
         const n = digits(m[1]).replace(/\D/g, '');
-        if (n.length === 22 && /^9241\d{16}19$/.test(n)) return { supplier: 'USPS', tracking: n, review: 'Tracking leído del texto, revísalo' };
+        if (n.length === 22 && /^9241\d{16}19$/.test(n)) { const _r = chk('USPS', n, 'Tracking leído del texto, revísalo'); if (_r) return _r; }
       }
     }
     if (/DHL|WAYBILL/.test(S) && !USPS_WORDS.test(S)) {
-      if ((m = S.match(new RegExp('WAYB[I1L]LL[^0-9OQDILSBZG]{0,6}(' + D + '{10,16})')))) {
+      if ((m = S.match(WAYBILL_RE))) {
         const n = digits(m[1]).replace(/\D/g, '');
         if (n.length >= 10) return { supplier: 'DHL', tracking: n.slice(0, 10), review: 'Waybill leído del texto, revísalo' };
       }
@@ -174,7 +236,24 @@
     }
     if ((m = S.match(new RegExp('T[RA][KX]\\W{0,3}(' + D + '{12,24})')))) {
       const n = fedexTrk(m[1]);
-      if (n) return { supplier: 'Fedex', tracking: n, review: 'Tracking leído del texto, revísalo' };
+      if (n) { const _r = chk('Fedex', n, 'Tracking leído del texto, revísalo'); if (_r) return _r; }
+    }
+    // La cajita del formulario junto a TRK# a veces sale como basura ("TRK#1_]", "TRK#21_)"):
+    // en esa misma línea se toma el último grupo 4-4-4 (el tracking siempre va al final).
+    if ((m = S.match(/T[RA][KX][^\n]*/))) {
+      const all = [...m[0].matchAll(new RegExp('(?:^|[^0-9])(' + D.replace(' ', '') + '{4} ' + D.replace(' ', '') + '{4} ' + D.replace(' ', '') + '{4})(?![0-9])', 'g'))];
+      for (let k = all.length - 1; k >= 0; k--) {
+        const n = digits(all[k][1]).replace(/\D/g, '');
+        if (n.length === 12 && n[0] !== '0') { const _r = chk('Fedex', n, 'Tracking leído del texto, revísalo'); if (_r) return _r; }
+      }
+    }
+    // Número largo de FedEx debajo del código de barras: empieza con 96 y termina con el tracking (12)
+    {
+      const re = /(?:^|\n)[^\S\n]*(9[6G][0-9OQDILSBZG|! ]{30,60})/g;
+      while ((m = re.exec(S))) {
+        const n = digits(m[1]).replace(/\D/g, '');
+        if (n.length >= 30 && n.length <= 36 && /^96/.test(n)) { const _r = chk('Fedex', n.slice(-12), 'Tracking leído del número largo, revísalo'); if (_r) return _r; }
+      }
     }
     // FedEx: el tracking (12 dígitos) casi siempre empieza con 38, ej. 3858 0855 4633. Sirve cuando no se leyó "TRK#".
     // También sale al final del número largo de abajo: 9632 0019 6 (000 000 0000) 0 00 3858 0855 4633
@@ -182,27 +261,40 @@
       const re = new RegExp('(?:^|[^0-9])(3[8B] ?' + D + '{2} ?' + D + '{4} ?' + D + '{4})(?![0-9])', 'g');
       while ((m = re.exec(S))) {
         const n = digits(m[1]).replace(/\D/g, '');
-        if (n.length === 12) return { supplier: 'Fedex', tracking: n, review: 'Tracking leído del texto, revísalo' };
+        if (n.length === 12) { const _r = chk('Fedex', n, 'Tracking leído del texto, revísalo'); if (_r) return _r; }
       }
       // cualquier tracking impreso en 3 grupos de 4 (ej. 8600 5808 7998), que no empiece con 0
       const re2 = new RegExp('(?:^|[^0-9])([1-9]' + D + '{3} ' + D + '{4} ' + D + '{4})(?![0-9])', 'g');
       while ((m = re2.exec(S))) {
         const n = digits(m[1]).replace(/\D/g, '');
-        if (n.length === 12) return { supplier: 'Fedex', tracking: n, review: 'Tracking leído del texto, revísalo' };
+        if (n.length === 12) { const _r = chk('Fedex', n, 'Tracking leído del texto, revísalo'); if (_r) return _r; }
       }
     }
     if ((m = S.match(new RegExp('\\b1L[S5](' + D + '{8,20})')))) {
       return { supplier: 'Lasership', tracking: '1LS' + digits(m[1]), review: 'Tracking leído del texto, revísalo' };
+    }
+    // OnTrac impreso: D (o C) + 14 números, solo en su propia palabra (ej. D10012345678901)
+    if ((m = S.match(/(?:^|[^A-Z0-9])([DC][0-9OQILSBZG]{14})(?![A-Z0-9])/))) {
+      const n = digits(m[1].slice(1));
+      if (/^\d{14}$/.test(n) && (n.match(/\d/g) || []).length === 14 && /[0-9]{8}/.test(m[1])) return { supplier: /LASERSHIP/.test(S) ? 'Lasership' : 'ONTRAC', tracking: m[1][0] + n, review: 'Tracking leído del texto, revísalo' };
     }
     // USPS: el número impreso debajo del código de barras, 22 dígitos en grupos: 9219 7904 1642 2200 1381 65
     if (USPS_WORDS.test(S)) {
       const re = new RegExp('(?:^|[^0-9])(9[2-5]' + D + '{2}(?: ?' + D + '{4}){4} ?' + D + '{2})(?![0-9])', 'g');
       while ((m = re.exec(S))) {
         const n = digits(m[1]).replace(/\D/g, '');
-        if (n.length === 22 && /^9[2-5]/.test(n)) return { supplier: 'USPS', tracking: n, review: 'Tracking leído del texto, revísalo' };
+        if (n.length === 22 && /^9[2-5]/.test(n)) { const _r = chk('USPS', n, 'Tracking leído del texto, revísalo'); if (_r) return _r; }
       }
     }
-    return null;
+    // Veho sin leer la palabra "veho": un código suelto de 17 letras a-f y números (ej. 6a3bf9232cdf287ea)
+    {
+      const re = /(?:^|[^0-9A-Z])([0-9A-F]{16,18})(?![0-9A-Z])/g;
+      while ((m = re.exec(S))) {
+        const v = m[1];
+        if ((v.match(/[A-F]/g) || []).length >= 4 && (v.match(/\d/g) || []).length >= 4) return { supplier: 'Veho', tracking: v.toLowerCase(), review: 'Tracking de Veho leído del texto, revísalo' };
+      }
+    }
+    return fallback;
   }
 
   // ---------- 3) Solo el nombre del transportista ----------
@@ -832,7 +924,7 @@
     const candidates = codes.filter(c => c !== tr.tracking && c.length >= 8 && c.length <= 40);
     return {
       supplier: tr.supplier, supplierId: SUPPLIERS[tr.supplier] || null,
-      tracking: tr.tracking, name: nm.name, search: nm.search, group: nm.group, readName, learned: !!aliasHit,
+      tracking: tr.tracking, trkBad: !!tr.badCheck, name: nm.name, search: nm.search, group: nm.group, readName, learned: !!aliasHit,
       fis, fisTag, msGroup: !!nm.ms, fallbackClient: nm.ms ? MS_CLIENT : '',
       needsReview: notes.length > 0, notes, codes, candidates,
       nameWords: unsure ? nameWords(nm.name) : [], nameUnsure: unsure,
@@ -842,6 +934,6 @@
     };
   }
 
-  root.CLS = { MS_CLIENT, parseLabel, SUPPLIERS, bestWord, nameWords, nameLooksGood, fullNameFrom, matchKnown, fixNameChars, stripGroups };
+  root.CLS = { MS_CLIENT, parseLabel, trkCheck, SUPPLIERS, bestWord, nameWords, nameLooksGood, fullNameFrom, matchKnown, fixNameChars, stripGroups };
   if (typeof module !== 'undefined') module.exports = root.CLS;
 })(typeof window !== 'undefined' ? window : globalThis);
