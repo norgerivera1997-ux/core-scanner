@@ -106,6 +106,56 @@ $('madd').onclick = async () => {
   say('Agregado ✓', 'ok');
 };
 $('mname').onkeydown = e => { if (e.key === 'Enter') $('madd').click(); };
+// ---- Clientes que llegan con otro nombre ----
+// "En el label sale X → en Core Hub es el cliente Y". Se guarda en la base de datos compartida
+// marcado como registrado a mano, así lo usan todas las computadoras y el escáner del teléfono.
+function renderAlias() {
+  if (!$('alist')) return;
+  const man = Object.values((shared && shared.e) || {}).filter(x => x.m && x.l && x.n).sort((a, b) => a.l.localeCompare(b.l));
+  $('an').textContent = man.length ? `(${man.length})` : '';
+  $('alist').innerHTML = man.map(a => `<div class="item">${esc(a.l)} <span class="mut">→</span> <b>${esc(a.n)}</b>${a.g ? ` <span class="mut">· ${esc(a.g)}</span>` : ''} <button class="sec" data-al="${esc(a.l)}" style="padding:2px 8px;margin:0 0 0 6px">Quitar</button></div>`).join('');
+}
+$('alist').onclick = e => {
+  const l = e.target.dataset && e.target.dataset.al; if (l === undefined) return;
+  learnShared({ l, del: true });
+};
+const aSay = (t, c, keep) => { $('amsg').innerHTML = `<span class="${c}">${t}</span>`; if (!keep) setTimeout(() => $('amsg').textContent = '', 3500); };
+async function saveAlias(label, cust, g) {
+  const n = cleanClient(cust.name) || cust.name;
+  await learnShared({ l: label, n, cn: cust.name, id: String(cust.id), g: g || groupFor(n.toLowerCase()) || '', d: '', m: 1 });
+  $('apick').innerHTML = ''; $('alabel').value = ''; $('areal').value = ''; $('alabel').focus();
+  aSay(`Guardado ✓ ${esc(label)} → ${esc(n)}${ghToken ? '' : ' (solo en esta PC hasta que pongas el token)'}`, 'ok');
+}
+function askAliasGroup(label, cust) {
+  $('apick').innerHTML = `<div class="mut">No sé de qué grupo es <b>${esc(cust.name)}</b>. Elígelo:</div>`
+    + ['PBM', 'DSR', 'GEO', 'JALEX'].map(g => `<button data-ag="${g}">${g}</button>`).join(' ');
+  $('apick').onclick = e => { const g = e.target.dataset.ag; if (g) saveAlias(label, cust, g); };
+}
+function pickAliasCust(label, cust) {
+  const n = cleanClient(cust.name) || cust.name;
+  if (groupFor(n.toLowerCase())) saveAlias(label, cust); else askAliasGroup(label, cust);
+}
+$('afind').onclick = async () => {
+  const label = $('alabel').value.replace(/\s+/g, ' ').trim(), real = $('areal').value.replace(/\s+/g, ' ').trim();
+  $('apick').innerHTML = '';
+  if (CLSData.norm(label).split(' ').filter(Boolean).length < 2) return aSay('Escribe el nombre del label con al menos 2 palabras.', 'warn');
+  if (!real) return aSay('Escribe el cliente real de Core Hub.', 'warn');
+  if (!listKey) return aSay('Primero pon la clave de la lista de clientes (abajo).', 'warn');
+  const tabs = await chrome.tabs.query({ url: 'https://corehub.biz/*' });
+  const tab = (await formTab()) || tabs.find(t => !isLogin(t.url)) || null;
+  if (!tab) return aSay('Abre Core Hub en "Received For" con tu sesión.', 'warn');
+  aSay('Buscando…', 'mut', true);
+  let res;
+  try { res = await findCustomers(tab, real); } catch (x) { return aSay(esc(x.message), 'err'); }
+  const list = res.list || [];
+  if (!list.length) return aSay(`No encontré "${esc(real)}" en Core Hub.`, 'err');
+  $('amsg').textContent = '';
+  if (res.exact && list.length === 1) return pickAliasCust(label, list[0]);
+  $('apick').innerHTML = `<div class="mut">¿Cuál es el cliente real?</div>` + list.map((c, i) => `<button class="sec" data-ai="${i}">${esc(c.name)}</button>`).join(' ');
+  $('apick').onclick = e => { const i = e.target.dataset.ai; if (i !== undefined) pickAliasCust(label, list[+i]); };
+};
+$('areal').onkeydown = e => { if (e.key === 'Enter') $('afind').click(); };
+$('alabel').onkeydown = e => { if (e.key === 'Enter') $('areal').focus(); };
 // ---- Base de datos compartida (GitHub, cifrada con la clave de la lista) ----
 let shared = { e: {}, g: {} }, ghToken = '', toUpload = [], sharedAliases = [], pending = null;
 const groupFor = k => (k && (knownGroups[k] || learned[k] || shared.g[k])) || '';
@@ -115,7 +165,16 @@ function renderShared(msg, cls) {
   $('dst').className = listKey && ghToken ? 'ok' : 'warn';
   if (msg) { $('dmsg').innerHTML = `<span class="${cls || 'ok'}">${esc(msg)}</span>`; setTimeout(() => $('dmsg').textContent = '', 4000); }
 }
-function setShared(d) { shared = d || { e: {}, g: {} }; sharedAliases = CLSData.aliases(shared); renderShared(); }
+function setShared(d) {
+  shared = d || { e: {}, g: {} };
+  // lo registrado a mano en esta PC que todavía no se sube (o que se quitó) se aplica igual
+  for (const it of toUpload) {
+    const k = CLSData.norm(it.l); if (!k) continue;
+    if (it.del) delete shared.e[k];
+    else if (it.m) { shared.e[k] = { l: it.l, n: it.n, cn: it.cn, id: it.id, g: it.g, d: it.d, m: 1 }; if (it.g) shared.g[it.n.toLowerCase()] = it.g; }
+  }
+  sharedAliases = CLSData.aliases(shared); renderShared(); renderAlias();
+}
 async function loadShared() {
   if (!listKey) return renderShared();
   try { setShared(await CLSData.load(listKey)); } catch (x) { renderShared(); }
@@ -136,13 +195,28 @@ async function flushShared() {
 }
 // item: { l: nombre como se leyó en la etiqueta, n: cliente limpio, cn: como sale en Core Hub, id, g, d }
 async function learnShared(item) {
-  if (!item || !item.n) return;
+  if (!item || (!item.n && !item.del)) return;
   toUpload.push(Object.assign({ at: Date.now() }, item)); await chrome.storage.local.set({ toUpload });
   // ya se usa en esta computadora aunque todavía no se haya subido
-  const k = CLSData.norm(item.l);
-  if (item.g) shared.g[item.n.toLowerCase()] = item.g;
-  if (k && k.split(' ').length >= 2) { shared.e[k] = { l: item.l, n: item.n, cn: item.cn, id: item.id, g: item.g, d: item.d }; sharedAliases = CLSData.aliases(shared); }
-  renderShared(); flushShared();
+  const k = CLSData.norm(item.l), old = k && shared.e[k];
+  if (item.del) { if (k) delete shared.e[k]; }
+  else {
+    if (item.g) shared.g[item.n.toLowerCase()] = item.g;
+    if (k && k.split(' ').length >= 2 && !(old && old.m && !item.m && old.n !== item.n))
+      shared.e[k] = { l: item.l, n: item.n, cn: item.cn, id: item.id, g: item.g, d: item.d, m: item.m || (old && old.n === item.n && old.m) ? 1 : 0 };
+  }
+  sharedAliases = CLSData.aliases(shared);
+  renderShared(); renderAlias(); flushShared();
+}
+// Clientes que llegan con otro nombre (registrados a mano): mandan sobre todo lo demás
+function fromAlias(scan) {
+  const man = Object.values(shared.e || {}).filter(x => x.m && x.l && x.n && x.id);
+  if (!man.length) return null;
+  const labels = [scan.readName, scan.fullName, scan.search, ...(scan.cands || [])].filter(Boolean);
+  for (const l of labels) { const e = CLSData.lookup(shared, l); if (e && e.m && e.id) return e; }
+  const kn = CLS.matchKnown(labels.join('\n'), man.map(a => a.l));
+  if (!kn.length || !kn[0].all || (kn[1] && kn[1].all && kn[1].dist <= kn[0].dist)) return null;
+  return man.find(a => a.l === kn[0].name) || null;
 }
 // Corrección aprendida para lo que leyó el teléfono
 function fromShared(scan) {
@@ -542,7 +616,11 @@ async function fill(tab, scan, chosen) {
   // si elegiste un cliente a mano, el grupo es el de ese cliente en la lista
   if (chosen) { const k = cleanClient(chosen.name).toLowerCase(); scan.listGroup = knownGroups[k] || ''; if (knownFis.has(k)) scan.listFis = true; }
   if (cust === undefined) {
-    if (isOrion(scan)) {
+    const al = fromAlias(scan);
+    if (al) {
+      cust = { id: al.id, name: al.cn || al.n }; if (al.g) scan.listGroup = al.g; scan.fromShared = true;
+      $('cur').innerHTML = `<b>${esc(scan.readName || scan.search)}</b> → cliente real <b>${esc(al.n)}</b>`;
+    } else if (isOrion(scan)) {
       $('cur').innerHTML = `<b>${esc(scan.search)}</b> es de Orion Services. Buscando…`;
       cust = await findNamed(tab, ORION_CUSTOMER); forced = 'PE';
       if (!cust) return showPicker(tab, scan, [], `<span class="err">No encontré "${ORION_CUSTOMER}" en Core Hub.</span>`);
