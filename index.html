@@ -254,9 +254,10 @@ let paused = false, looping = false;
 // Cuando el tracking se lee bien, la etiqueta está a buena distancia y el teléfono quieto ~0.7 s,
 // la app escanea sola (igual que tocar "Escanear etiqueta").
 let auto = true; try { auto = localStorage.getItem('cls_auto') !== '0'; } catch (e) {}
-let nightOn = false; try { nightOn = localStorage.getItem('cls_night') === '1'; } catch (e) {}
+// Modo 2 y Modo 1 empiezan siempre APAGADOS al abrir el escáner: solo trabajan si uno los prende a mano
+let nightOn = false; try { localStorage.removeItem('cls_night'); } catch (e) {}
 // Modo 1 · Contraste: blanco más blanco y negro más negro para que resalte la letra del label
-let contrastOn = false; try { contrastOn = localStorage.getItem('cls_contrast') === '1'; } catch (e) {}
+let contrastOn = false; try { localStorage.removeItem('cls_contrast'); } catch (e) {}
 // Palomita "PUBLICADO" en el teléfono: SÍ por defecto; se apaga con su botón y se guarda en cada teléfono
 let pubOkOn = true; try { pubOkOn = localStorage.getItem('cls_pubok') !== '0'; } catch (e) {}
 // Aéreo (normal) u Ocean. La voz en Aéreo empieza APAGADA cada vez que se abre la app (no se guarda).
@@ -449,12 +450,10 @@ function finishFromAcc() {
 let nightCamSaved = null;
 async function setNight(on) {
   nightOn = on;
-  try { localStorage.setItem('cls_night', on ? '1' : '0'); } catch (e) {}
   await nightCam();
 }
 function setContrast(on) {
   contrastOn = on;
-  try { localStorage.setItem('cls_contrast', on ? '1' : '0'); } catch (e) {}
   nightCam();
 }
 async function nightCam() {
