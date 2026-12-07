@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Core Logistic Scanner</title>
-<script src="i18n.js?v=4"></script>
+<script src="i18n.js?v=5"></script>
 <style>
 :root{--bg:#0f1720;--card:#18232f;--ink:#eef3f7;--mut:#93a4b3;--acc:#ff7a1a;--ok:#2fbf71;--bad:#ff5a5a}
 *{box-sizing:border-box}
@@ -204,7 +204,7 @@ body.weighOk .scaleBox{box-shadow:0 0 0 2000px rgba(0,120,50,.35)}
 <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js"></script>
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="parser.js?v=scalefotos1"></script>
+<script src="parser.js?v=banco1"></script>
 <script src="datos.js?v=datos1"></script>
 <script src="bascula.js?v=b5"></script>
 <script src="voz.js?v=v5"></script>
@@ -321,7 +321,11 @@ async function ocrLoop() {
       // Amazon: la etiqueta amarilla pegada encima trae el tracking completo pero casi siempre al revés.
       // Si falta el tracking, de vez en cuando se lee la imagen girada 180° solo para buscarlo ahí.
       const flip = !acc.trk && (acc.amzHint ? acc.ocrN % 2 === 1 : acc.ocrN % 4 === 3);
-      const img = rotate(grab(2400), turn + (flip ? 180 : 0));
+      // Con Modo 1: dos lecturas con contraste y dos sin él. En las pruebas, el contraste gana con sombra,
+      // reflejo de la linterna y de lejos; sin contraste gana con la etiqueta inclinada y con mucho granulado.
+      // Juntando las dos se leyó bien bastante más que con una sola.
+      const plain = contrastOn && !flip && Math.floor(acc.ocrN / 2) % 2 === 1;
+      const img = rotate(grab(2400, plain), turn + (flip ? 180 : 0));
       let text = '';
       if (flip) {
         acc.ocrN++;
@@ -362,7 +366,8 @@ function addText(text) {
     const rT = CLS.parseLabel([...acc.codes], accText());
     if (rT.supplier === 'Amazon.com' && !rT.tracking) acc.amzHint = true;
     if (trkGood(rT)) lockTrk(rT);
-    else if (rT.supplier && rT.tracking && rT.tracking.length >= 8) {
+    // si el número no pasa el dígito de verificación, no se cuenta: se espera una lectura buena
+    else if (rT.supplier && rT.tracking && rT.tracking.length >= 8 && !rT.trkBad) {
       const k = rT.supplier + '|' + rT.tracking, n = (acc.txtTrk.get(k) || 0) + 1;
       acc.txtTrk.set(k, n);
       if (n >= 2) lockTrk(rT);
@@ -796,14 +801,15 @@ async function startCam() {
 }
 
 // Copia el cuadro de la cámara a un canvas (achicado a maxSide si hace falta)
-function grab(maxSide) {
+// noContrast = la misma foto sin Modo 1 (con Modo 1 encendido se lee una vez con y otra sin, y se queda lo mejor)
+function grab(maxSide, noContrast) {
   const v = $('v');
   const k = Math.min(1, maxSide / Math.max(v.videoWidth, v.videoHeight));
   const c = document.createElement('canvas');
   c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
   c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
   let out = nightOn ? nightEnhance(c) : c; // Modo 2 primero aclara…
-  if (contrastOn) out = contrastEnhance(out); // …y Modo 1 deja blanco y negro
+  if (contrastOn && !noContrast) out = contrastEnhance(out); // …y Modo 1 deja blanco y negro
   return out;
 }
 
@@ -1080,6 +1086,7 @@ $('shot').onclick = async () => {
   clearVoiceFields(); labelText = accText();
   $('res').classList.add('hidden');
   const c = grab(4000);
+  const cPlain = contrastOn ? grab(4000, true) : null;
   st('Leyendo códigos de barras…');
   const win = autoShot ? 3000 : 8000; autoShot = false;
   const codes = [...new Set([...recentCodes(win), ...acc.codes, ...(await decode(c, true))])];
@@ -1117,10 +1124,24 @@ $('shot').onclick = async () => {
         if (rr.nameScore >= 2.5 && sc >= 3.5) break;
       }
     }
-    text = best.text; upright = best.img;
+    text = best.text; upright = best.img; turn = best.turn;
   }
   labelText = text + '\n' + accText();
   let r = CLS.parseLabel(codes, text, { known, groups: kGroups, aliases: aliasList });
+  // Modo 1 encendido y algo no salió claro: leer la misma foto sin Modo 1 y quedarse con lo mejor de las dos
+  if (cPlain && (r.nameScore < 2.5 || !r.tracking || r.trkBad) && !r.msGroup && r.search !== 'CoreONE') {
+    st('Escribe el peso. Leyendo la foto sin contraste…');
+    const tp = await worker.recognize(prepForOCR(rotate(cPlain, turn)), { rotateAuto: true }).then(x => x.data.text).catch(() => '');
+    if (id !== scanId) return;
+    if (tp.trim()) {
+      const rp = CLS.parseLabel(codes, tp, { known, groups: kGroups, aliases: aliasList });
+      const trkOk = x => !!(x.tracking && !x.trkBad);
+      let pick = rp.nameScore > r.nameScore ? rp : r;
+      const other = pick === rp ? r : rp;
+      if (!trkOk(pick) && trkOk(other)) pick = merge(other, pick);
+      if (pick !== r) { labelText += '\n' + tp; text = pick === rp ? tp : text; r = pick; }
+    }
+  }
   // Si el nombre no salió claro, segunda lectura: foto en blanco y negro, más grande,
   // y en modo "texto suelto" (mejor para etiquetas con letras regadas)
   if (r.nameScore < 2.5 && !r.msGroup && r.search !== 'CoreONE') {
@@ -1157,6 +1178,16 @@ $('shot').onclick = async () => {
     if (rf.supplier === 'Amazon.com' && /^TBA\d{12}$/.test(rf.tracking)) {
       labelText += '\n' + tf;
       r = merge(rf, r);
+    }
+  }
+  // Sin tracking bueno todavía: probar la foto de lado (el código de Veho, por ejemplo, va impreso de lado)
+  if (!acc.trk && (!r.tracking || r.trkBad) && !FIXED_TRK.test(r.tracking || '')) {
+    for (const extra of [90, 270]) {
+      st('Escribe el peso. Buscando el tracking de lado…');
+      const ts = await worker.recognize(prepForOCR(rotate(upright, extra)), { rotateAuto: true }).then(x => x.data.text).catch(() => '');
+      if (id !== scanId) return;
+      const rs = CLS.parseLabel(codes, ts);
+      if (rs.tracking && !rs.trkBad && rs.supplier && (!r.supplier || rs.supplier === r.supplier)) { labelText += '\n' + ts; r = merge(rs, r); break; }
     }
   }
   if (acc.name) {
