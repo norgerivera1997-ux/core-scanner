@@ -89,9 +89,12 @@
       data.e = data.e || {}; data.g = data.g || {};
       if (item.n && item.g) data.g[item.n.toLowerCase()] = item.g;
       const k = norm(item.l);
-      if (k && item.n && k.split(' ').length >= 2) {
+      if (item.del) { if (k) delete data.e[k]; }
+      else if (k && item.n && k.split(' ').length >= 2) {
         const old = data.e[k];
-        data.e[k] = { l: item.l, n: item.n, id: item.id || '', g: item.g || (old && old.n === item.n ? old.g : '') || '', d: item.d || '', c: old && old.n === item.n ? (old.c || 1) + 1 : 1, t: Date.now() };
+        // una corrección registrada a mano (m) no la cambia lo aprendido solo; solo otra registrada a mano o Quitar
+        if (!(old && old.m && !item.m && old.n !== item.n))
+          data.e[k] = { l: item.l, n: item.n, cn: item.cn || '', id: item.id || '', g: item.g || (old && old.n === item.n ? old.g : '') || '', d: item.d || '', c: old && old.n === item.n ? (old.c || 1) + 1 : 1, t: Date.now(), m: item.m || (old && old.n === item.n && old.m) ? 1 : 0 };
       }
       const r = await put(FILE, token, await enc(data, pw), meta && meta.sha, 'aprendido: ' + new Date().toISOString().slice(0, 16));
       if (r.ok) return data;

@@ -31,6 +31,14 @@ button.sec{background:#2c3b4a;color:#eef3f7}
   <button id="madd">Agregar</button> <span id="mmsg"></span>
   <div id="mlist" style="margin-top:6px"></div>
 </details>
+<details class="card" id="acard"><summary><b>Clientes que llegan con otro nombre</b> <span id="an" class="mut"></span></summary>
+  <div class="mut">Si en el label sale un nombre pero el paquete es de otro cliente en Core Hub: escribe los dos. Cuando el escáner mande el nombre del label, publico con el cliente real sin preguntarte. Llega a todas las computadoras y a los teléfonos.</div>
+  <input id="alabel" placeholder="Como sale en el label (ej. Maria Lopez)" style="width:100%;box-sizing:border-box;margin-top:6px;padding:6px;border-radius:6px;border:1px solid #2c3b4a;background:#0c131a;color:#eef3f7;font:inherit">
+  <input id="areal" placeholder="Cliente real en Core Hub (ej. Rodriguez Ana)" style="width:100%;box-sizing:border-box;margin-top:6px;padding:6px;border-radius:6px;border:1px solid #2c3b4a;background:#0c131a;color:#eef3f7;font:inherit">
+  <button id="afind">Buscar en Core Hub</button> <span id="amsg"></span>
+  <div id="apick" style="margin-top:6px"></div>
+  <div id="alist" style="margin-top:6px"></div>
+</details>
 <div class="card"><b>Paquete actual</b><div id="cur" class="mut">Esperando un escaneo del iPhone.</div><div id="pick"></div></div>
 <div class="card"><b>En cola</b> <span id="qn" class="mut">0</span><div id="queue"></div></div>
 <details class="card"><summary><b>Clientes de Orion Services</b> <span id="on" class="mut"></span></summary>
