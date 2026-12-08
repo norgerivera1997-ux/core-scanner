@@ -211,7 +211,7 @@ body.weighOk .scaleBox{box-shadow:0 0 0 2000px rgba(0,120,50,.35)}
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script src="parser.js?v=banco2"></script>
 <script src="datos.js?v=datos1"></script>
-<script src="bascula.js?v=b5"></script>
+<script src="bascula.js?v=b6"></script>
 <script src="voz.js?v=v5"></script>
 <script>
 {
@@ -1488,7 +1488,7 @@ function scaleCrop() {
   return c;
 }
 // Entrenado con las 2 básculas del trabajo: Xtremepower (números rojos LED, se lee la fila de arriba
-// WEIGHT) y Vision Tech (pantalla azul clara, números oscuros). Solo acepta pesos con 2 decimales que
+// WEIGHT) y Vision Tech (pantalla LCD con marco oscuro, con la luz prendida o apagada). Solo acepta pesos con 2 decimales que
 // terminen en 0 o 5 (ej. 2.80, 4.75, 56.90), que es como marcan las dos.
 // Ya no hace falta poner solo el número: lee cada recuadro de la pantalla por separado, ignora los
 // que marcan 0.00 (unit price, total price) y se queda con el que tiene valor (el de más arriba).
@@ -1507,14 +1507,13 @@ async function scaleLoop() {
         const w = readScale(c);
         if (!scaleActive) break;
         scaleSnap(c, w);
-        // tiene que leer el MISMO número 2 veces seguidas (sin ninguna lectura distinta en medio)
-        // antes de aceptarlo; así una foto mal leída nunca se manda (ej. 2.80 → 2.1)
+        // se toma a la primera lectura (cuando se apunta a la báscula el número ya está quieto). Solo si
+        // trae distinta cantidad de decimales que la última báscula leída (ej. 8.8 cuando siempre es
+        // 56.90) se pide que lo vuelva a leer igual una vez más, por si fue una mala lectura
         if (w) {
           if (scaleSeen.length && scaleSeen[scaleSeen.length - 1] !== w) scaleSeen = [];
           scaleSeen.push(w);
-          // si tiene distinta cantidad de decimales que la última báscula leída (ej. 8.8 cuando siempre
-          // es 56.90), se pide más seguridad antes de aceptarlo
-          const need = scaleDec !== null && decOf(w) !== scaleDec ? 4 : 2;
+          const need = scaleDec !== null && decOf(w) !== scaleDec ? 2 : 1;
           if (scaleSeen.length >= need) scaleLock(w);
           else scaleLive('Leyendo… ' + w + ' lbs (confirmando ' + scaleSeen.length + '/' + need + ')', 'hint');
         } else if (!scaleSeen.length) scaleLive('Buscando el peso… apunta a la pantalla de la báscula', 'hint');
