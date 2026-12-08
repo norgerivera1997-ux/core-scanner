@@ -151,7 +151,11 @@
     };
 
     // Alto de los números = la columna-grupo más alta
-    let runs = runsOf(comps, 1).filter(r => r.y1 - r.y0 + 1 <= h * 0.85);
+    // (las manchitas chicas no cuentan para medir el alto: el triangulito ▼ que algunas pantallas
+    // tienen justo debajo de un número lo hacía ver más alto de lo que es)
+    const maxCH = Math.max(...comps.map(c => c.y1 - c.y0 + 1));
+    const bigComps = comps.filter(c => c.y1 - c.y0 + 1 >= maxCH * 0.25 || c.x1 - c.x0 + 1 >= maxCH * 0.25);
+    let runs = runsOf(bigComps, 1).filter(r => r.y1 - r.y0 + 1 <= h * 0.85);
     if (!runs.length) return null;
     // lo que es casi tan alto como el recuadro es el marco de la pantalla o un reflejo: no cuenta
     runs = runs.filter(r => r.y1 - r.y0 + 1 <= h * 0.85);
@@ -246,6 +250,9 @@
       if (wide && n >= H * 0.04 && n <= H * 0.3) { dots.push(r.x0 + n / 2); r.x0 += n; while (r.x0 < r.x1 && colTop(r.x0) < 0) r.x0++; }
       const rw = r.x1 - r.x0 + 1;
       if (rw < digW * 0.55) {
+        // un 1 de verdad es tan alto como los demás números; una rayita más bajita es otra cosa (ej. la
+        // "l" de "lb" pegada al último número)
+        if (e < H * 0.78) { skipped.push(r); continue; }
         // ¿"1" o "7"? A veces la rayita de arriba del 7 queda pegada al borde de la pantalla y se pierde
         // al limpiar. Se revisa en la imagen sin limpiar si hay raya arriba a la izquierda del palito.
         const cx0 = Math.round(r.x1 - digW + 1), cx1 = r.x0 - 1;
@@ -305,6 +312,19 @@
       // opciones: si solo una da un número que existe (o todas dan el mismo), vale; si dan números
       // distintos (ej. 5 o 6), no se adivina y se espera a la siguiente foto. Así se evitan errores
       // como 2.80 → 2.1.
+      // Segmento a medias: se vuelve a medir solo en el centro del segmento. Hay pantallas (Vision
+      // Tech) donde las puntas de los segmentos de arriba y abajo llegan cerca del centro y parece
+      // que la rayita del medio está "medio prendida" (0 u 8).
+      const narrow = [
+        () => hitCols(X(0.38), X(0.62), Y(0), Y(0.14)),
+        () => hitRows(X(0.72), X(1), Y(0.22), Y(0.38)),
+        () => hitRows(X(0.72), X(1), Y(0.62), Y(0.78)),
+        () => hitCols(X(0.38), X(0.62), Y(0.86), Y(1)),
+        () => hitRows(X(0), X(0.28), Y(0.62), Y(0.78)),
+        () => hitRows(X(0), X(0.28), Y(0.22), Y(0.38)),
+        () => hitCols(X(0.38), X(0.62), Y(0.44), Y(0.56))
+      ];
+      segs.forEach((v, i) => { if (v > 0.3 && v < 0.72) { const v2 = narrow[i](); if (v2 >= 0.8) segs[i] = 1; else if (v2 <= 0.15) segs[i] = 0; } });
       const unsure = [];
       segs.forEach((v, i) => { if (v > 0.3 && v < 0.72) unsure.push(i); });
       if (unsure.length > 2) { if (globalThis.DBG) console.log("unsure", segs.map(v => v.toFixed(2)).join(",")); return null; }
@@ -314,27 +334,37 @@
         unsure.forEach((si, b) => { bits[si] = (mask >> b) & 1 ? '1' : '0'; });
         const c = SEG[bits.join('')]; if (c) opts.add(c);
       }
-      if (opts.size !== 1) { if (globalThis.DBG) console.log("bad/unsure", segs.map(v => v.toFixed(2)).join(","), [...opts]); return null; }
-      const ch = [...opts][0];
       // Revisión en la foto (brillo normal, no la máscara): los segmentos que este número tiene APAGADOS
       // tienen que verse como fondo. Si uno se ve casi tan fuerte como los prendidos (centro quemado,
       // reflejo, segmento perdido), no se confía. Esto evita leer un 8 como 0 o 5, etc.
-      if (m.lum) {
+      // Devuelve true (cuadra), false (no cuadra) o null (no se puede revisar).
+      const lumOk = ch => {
+        if (!m.lum) return null;
         const L = m.lum, sg = m.dark ? -1 : 1;
-        const boxes = [[0.3, 0.7, 0, 0.2], [0.68, 1, 0.17, 0.42], [0.68, 1, 0.58, 0.83], [0.3, 0.7, 0.8, 1], [0, 0.32, 0.58, 0.83], [0, 0.32, 0.17, 0.42], [0.3, 0.7, 0.38, 0.62]];
+        const boxes = [[0.3, 0.7, 0, 0.2], [0.68, 1, 0.17, 0.42], [0.68, 1, 0.58, 0.83], [0.3, 0.7, 0.8, 1], [0, 0.32, 0.58, 0.83], [0, 0.32, 0.17, 0.42], [0.38, 0.62, 0.44, 0.56]]; // (la del medio, solo el centro: en algunas pantallas las puntas de los otros segmentos llegan cerca)
         const strength = bx => { const v = [];
           for (let y = Y(bx[2]); y <= Y(bx[3]); y++) for (let x = X(bx[0]); x <= X(bx[1]); x++) { const xo = Math.round(x - off - bestS * (y - cy)); if (xo >= 0 && xo < w && y >= 0 && y < h) v.push(sg * L[y * w + xo]); }
           v.sort((p, q) => p - q); return v.length ? v[Math.floor(v.length * 0.85)] : null; };
         const on = SEGON[ch], sOn = [], sOff = [];
         boxes.forEach((bx, i) => { const v = strength(bx); if (v !== null) (on[i] === '1' ? sOn : sOff).push(v); });
-        if (sOn.length && sOff.length) {
-          if (m.bgL == null) { const all = []; for (let i = 0; i < L.length; i += 5) all.push(sg * L[i]); all.sort((p, q) => p - q); m.bgL = all[all.length >> 1]; }
-          const onMin = Math.min(...sOn), offMax = Math.max(...sOff);
-          const onSorted = sOn.slice().sort((p, q) => p - q), onMed = onSorted[onSorted.length >> 1];
-          // y los prendidos tienen que verse parejos (un segmento "fantasma" apagado se ve más débil)
-          if (onMin < m.bgL + (onMed - m.bgL) * 0.55) { if (globalThis.DBG) console.log('onseg debil', ch); return null; }
-          if (offMax > m.bgL + (onMin - m.bgL) * 0.6) { if (globalThis.DBG) console.log('offseg', ch, onMin, offMax, m.bgL); return null; }
-        }
+        if (!sOn.length || !sOff.length) return null;
+        if (m.bgL == null) { const all = []; for (let i = 0; i < L.length; i += 5) all.push(sg * L[i]); all.sort((p, q) => p - q); m.bgL = all[all.length >> 1]; }
+        const onMin = Math.min(...sOn), offMax = Math.max(...sOff);
+        const onSorted = sOn.slice().sort((p, q) => p - q), onMed = onSorted[onSorted.length >> 1];
+        // y los prendidos tienen que verse parejos (un segmento "fantasma" apagado se ve más débil)
+        if (onMin < m.bgL + (onMed - m.bgL) * 0.55) { if (globalThis.DBG) console.log('onseg debil', ch); return false; }
+        if (offMax > m.bgL + (onMin - m.bgL) * 0.6) { if (globalThis.DBG) console.log('offseg', ch, onMin, offMax, m.bgL); return false; }
+        return true;
+      };
+      let ch;
+      if (opts.size === 1) {
+        ch = [...opts][0];
+        if (lumOk(ch) === false) return null;
+      } else {
+        // dudoso (ej. 0 u 8): decide la foto, solo si exactamente una de las opciones cuadra con ella
+        const good = [...opts].filter(c => lumOk(c) === true);
+        if (good.length !== 1) { if (globalThis.DBG) console.log("bad/unsure", segs.map(v => v.toFixed(2)).join(","), [...opts], good); return null; }
+        ch = good[0];
       }
       chars.push({ ch, x0: r.x0, x1: r.x1 });
     }
@@ -372,6 +402,21 @@
     }
     // 4) los números van parejos: si entre dos hay un hueco como de un número entero, falta uno
     for (let i = 1; i < chars.length; i++) if (chars[i].x0 - chars[i - 1].x1 > digW * 0.9 && chars[i].x1 - chars[i].x0 + 1 >= digW * 0.55) { if (globalThis.DBG) console.log('guard4'); return null; }
+    // Punto pegado a la esquina de abajo del número (pantallas LCD como la Vision Tech): no sale como
+    // manchita aparte. Se ve porque abajo la tinta se sale a la derecha más que la rayita de la derecha
+    // del número. Solo si no se encontró ningún punto y lo hace exactamente un número.
+    const hasDot = i => dots.some(d => d > chars[i].x1 - H * 0.02 && d < chars[i + 1].x0 + H * 0.02);
+    if (chars.length > 1 && !chars.some((c, i) => i < chars.length - 1 && hasDot(i))) {
+      const cand = [];
+      for (let i = 0; i < chars.length - 1; i++) {
+        if (chars[i].ch === '1') continue;
+        const rightmost = (y0, y1, xa, xb) => { let r = -1; for (let y = Math.round(y0); y <= Math.round(y1); y++) for (let x = xa; x <= xb; x++) if (rawAt(x, y) && x > r) r = x; return r; };
+        const cR = rightmost(top + H * 0.6, top + H * 0.78, chars[i].x0, chars[i].x1);
+        const bR = rightmost(bot - H * 0.1, bot, chars[i].x0, chars[i + 1].x0 - 2);
+        if (cR >= 0 && bR - cR >= H * 0.05 && bR - cR <= H * 0.3) cand.push([i, (cR + bR) / 2]);
+      }
+      if (cand.length === 1) dots.push(cand[0][1] > chars[cand[0][0]].x1 ? cand[0][1] : chars[cand[0][0]].x1);
+    }
     let out = '';
     for (let i = 0; i < chars.length; i++) {
       out += chars[i].ch;
@@ -500,9 +545,9 @@
   // lado, y se ignoran las que marcan 0.00 (unit price y total price siempre están en cero).
   // El peso es el recuadro que tiene un valor; si hay más de uno con valor, el de más arriba.
   // recorta (x0,y0)-(x1,y1), achica a maxW de ancho y endereza si la foto está torcida (slope = y/x)
-  function sub(d, w, x0, y0, x1, y1, maxW, slope) {
+  function sub(d, w, x0, y0, x1, y1, maxW, slope, up) {
     const h = d.length / 4 / w;
-    const sw = x1 - x0, sh = y1 - y0, z = Math.min(1, maxW / sw);
+    const sw = x1 - x0, sh = y1 - y0, z = up ? maxW / sw : Math.min(1, maxW / sw);
     const ow = Math.max(1, Math.round(sw * z)), oh = Math.max(1, Math.round(sh * z));
     const o = new Uint8ClampedArray(ow * oh * 4);
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, a = Math.atan(slope || 0), ca = Math.cos(a), sa = Math.sin(a);
@@ -581,7 +626,156 @@
     out.sort((a, b) => (a.mi - b.mi) || (a.y0 - b.y0));
     return out;
   }
+  // ===== Pantallas LCD con marco oscuro (Vision Tech) =====
+  // El marco azul oscuro alrededor del vidrio es casi tan oscuro como los números (con la luz apagada
+  // el vidrio también es gris oscuro), así que buscando "lo oscuro" se juntaba todo y no se leía nada.
+  // Pero el vidrio siempre tiene un borde blanco alrededor (o, con la luz prendida, el vidrio mismo
+  // brilla). Se buscan esas manchas claras con forma de rectángulo ancho y se lee solo lo de adentro.
+  function lcdWindows(d, w, h) {
+    const n = w * h, lum = new Uint8Array(n);
+    for (let i = 0, j = 0; j < n; i += 4, j++) lum[j] = (d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000;
+    const th0 = otsu(lum), out = [];
+    for (const th of [th0, th0 + (255 - th0) * 0.35]) {
+      const m = new Uint8Array(n);
+      for (let j = 0; j < n; j++) m[j] = lum[j] > th ? 1 : 0;
+      for (const c of components(m, w, h)) {
+        const bw = c.x1 - c.x0 + 1, bh = c.y1 - c.y0 + 1, ar = bw / bh, fill = c.px.length / (bw * bh);
+        if (bw < w * 0.22 || bh < h * 0.08 || ar < 1.5 || ar > 5 || c.px.length < n * 0.004) continue;
+        if (bw > w * 0.985 && bh > h * 0.9) continue; // toda la foto
+        // ¿aro (borde blanco con el vidrio oscuro adentro) o mancha llena (vidrio con la luz prendida)?
+        const ring = fill < 0.45;
+        // un aro de verdad tiene el centro vacío (no claro)
+        if (ring) {
+          let cen = 0, tot = 0;
+          for (let y = Math.round(c.y0 + bh * 0.3); y <= c.y0 + bh * 0.7; y += 2) for (let x = Math.round(c.x0 + bw * 0.2); x <= c.x0 + bw * 0.8; x += 2) { tot++; cen += m[y * w + x]; }
+          if (!tot || cen / tot > 0.5) continue;
+        } else if (fill < 0.55) continue;
+        let x0, x1, y0, y1, ringSlope = null;
+        if (ring) {
+          // se mide el grosor del borde blanco en cada lado (en la parte del medio) y se recorta justo
+          // por dentro: los números llegan casi hasta el borde del vidrio
+          const med = a => { a.sort((p, q) => p - q); return a.length ? a[a.length >> 1] : 0; };
+          // (desde el centro del vidrio hacia afuera, hasta topar con el borde blanco: así las letras
+          // blancas que hay afuera del borde no confunden)
+          const tT = [], tB = [], tL = [], tR = [], topPts = [];
+          const ym = Math.round(c.y0 + bh * 0.5), xm = Math.round(c.x0 + bw * 0.5);
+          for (let x = Math.round(c.x0 + bw * 0.12); x <= c.x0 + bw * 0.88; x += 2) {
+            let y = ym; while (y > c.y0 && !m[y * w + x]) y--; if (y > c.y0) { topPts.push([x, y]); if (x >= c.x0 + bw * 0.3 && x <= c.x0 + bw * 0.7) tT.push(y); }
+            y = ym; while (y < c.y1 && !m[y * w + x]) y++; if (y < c.y1 && x >= c.x0 + bw * 0.3 && x <= c.x0 + bw * 0.7) tB.push(y);
+          }
+          for (let y = Math.round(c.y0 + bh * 0.3); y <= c.y0 + bh * 0.7; y += 2) {
+            let x = xm; while (x > c.x0 && !m[y * w + x]) x--; if (x > c.x0) tL.push(x);
+            x = xm; while (x < c.x1 && !m[y * w + x]) x++; if (x < c.x1) tR.push(x);
+          }
+          if (tT.length < 3 || tB.length < 3 || tL.length < 3 || tR.length < 3) continue;
+          // inclinación: recta por el borde de arriba (por dentro)
+          let sx = 0, sy = 0, sxx = 0, sxy = 0; const k = topPts.length;
+          const tm = med(topPts.map(p => p[1])), lim = bh * 0.08;
+          let kk = 0; for (const [x, y] of topPts) if (Math.abs(y - tm) < lim + Math.abs(x - xm) * 0.3) { sx += x; sy += y; sxx += x * x; sxy += x * y; kk++; }
+          const den = kk * sxx - sx * sx; ringSlope = kk > 10 && den ? (kk * sxy - sx * sy) / den : 0;
+          const g = Math.max(1, Math.round(bh * 0.015));
+          y0 = med(tT) + 1 + g; y1 = med(tB) - g; x0 = med(tL) + g; x1 = med(tR) - g;
+        } else {
+          const ins = Math.max(2, bh * 0.03);
+          x0 = Math.round(c.x0 + ins); x1 = Math.round(c.x1 - ins); y0 = Math.round(c.y0 + ins); y1 = Math.round(c.y1 - ins);
+        }
+        if (x1 - x0 < 20 || y1 - y0 < 12) continue;
+        // misma ventana encontrada con otro umbral
+        if (out.some(o => Math.abs(o.x0 - x0) < bw * 0.06 && Math.abs(o.x1 - x1) < bw * 0.06 && Math.abs(o.y0 - y0) < bh * 0.12 && Math.abs(o.y1 - y1) < bh * 0.12)) continue;
+        // inclinación (foto torcida): borde de arriba de la mancha, de izquierda a derecha
+        let sx = 0, sy = 0, sxx = 0, sxy = 0, k = 0;
+        const yLim = c.y0 + bh * 0.3, topY = new Int32Array(w).fill(-1);
+        for (const p of c.px) { const x = p % w, y = (p - x) / w; if (y <= yLim && (topY[x] < 0 || y < topY[x])) topY[x] = y; }
+        for (let x = Math.round(c.x0 + bw * 0.1); x <= c.x1 - bw * 0.1; x++) if (topY[x] >= 0) { sx += x; sy += topY[x]; sxx += x * x; sxy += x * topY[x]; k++; }
+        const den = k * sxx - sx * sx, slope = ringSlope !== null ? ringSlope : k > 10 && den ? (k * sxy - sx * sy) / den : 0;
+        out.push({ x0, y0, x1, y1, ring, area: (x1 - x0) * (y1 - y0), slope: Math.abs(slope) > 0.015 && Math.abs(slope) < 0.35 ? slope : 0 });
+      }
+    }
+    // primero los aros (borde blanco del vidrio), y de cada tipo las más chicas (el vidrio está dentro
+    // del marco crema de la báscula)
+    out.sort((a, b) => (b.ring - a.ring) || (a.area - b.area));
+    return out.slice(0, 8);
+  }
+  // pone un margen del color del fondo del vidrio alrededor del recorte: los números de esta pantalla
+  // llegan casi hasta el borde del vidrio, y lo que toca la orilla del recorte no se cuenta
+  function pad(s) {
+    const m = Math.max(4, Math.round(s.h * 0.1)), W = s.w + 2 * m, H = s.h + 2 * m, o = new Uint8ClampedArray(W * H * 4);
+    const ch = [[], [], []];
+    for (let i = 0; i < s.d.length; i += 16) for (let k = 0; k < 3; k++) ch[k].push(s.d[i + k]);
+    const bg = ch.map(a => { a.sort((p, q) => p - q); return a[Math.floor(a.length * 0.6)]; });
+    for (let i = 0; i < o.length; i += 4) { o[i] = bg[0]; o[i + 1] = bg[1]; o[i + 2] = bg[2]; o[i + 3] = 255; }
+    for (let y = 0; y < s.h; y++) o.set(s.d.subarray(y * s.w * 4, (y + 1) * s.w * 4), ((y + m) * W + m) * 4);
+    // las orillas de los lados y de abajo se borran (ahí solo hay sombras del borde del vidrio; arriba
+    // no, porque ahí llegan los números)
+    const ex = Math.round(s.w * 0.025), eb = Math.round(s.h * 0.04);
+    for (let y = m; y < m + s.h; y++) for (let x = m; x < m + s.w; x++) {
+      if (x - m >= ex && x - m < s.w - ex && y - m < s.h - eb) continue;
+      const i = (y * W + x) * 4; o[i] = bg[0]; o[i + 1] = bg[1]; o[i + 2] = bg[2];
+    }
+    return { d: o, w: W, h: H };
+  }
+  // Empareja la luz del vidrio: con la luz apagada un lado se ve más oscuro que el otro (sombras,
+  // reflejos), y eso confunde. Se saca el "fondo" de cada zona (lo más claro alrededor, que borra
+  // los números) y se divide entre él: el fondo queda blanco parejo y los números oscuros.
+  function flatten(s) {
+    const w = s.w, h = s.h, n = w * h, L = new Uint8Array(n);
+    for (let j = 0; j < n; j++) L[j] = (s.d[j * 4] * 299 + s.d[j * 4 + 1] * 587 + s.d[j * 4 + 2] * 114) / 1000;
+    const r = Math.max(3, Math.round(h * 0.09));
+    const maxF = (src, horiz) => { const o = new Uint8Array(n);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let m = 0;
+        if (horiz) { for (let k = Math.max(0, x - r); k <= Math.min(w - 1, x + r); k++) if (src[y * w + k] > m) m = src[y * w + k]; }
+        else { for (let k = Math.max(0, y - r); k <= Math.min(h - 1, y + r); k++) if (src[k * w + x] > m) m = src[k * w + x]; }
+        o[y * w + x] = m; }
+      return o; };
+    let bg = maxF(maxF(L, true), false);
+    for (let i = 0; i < 2; i++) bg = blur(bg, w, h);
+    const o = new Uint8ClampedArray(n * 4);
+    for (let j = 0; j < n; j++) { const v = Math.min(255, (L[j] / Math.max(20, bg[j])) * 255); o[j * 4] = o[j * 4 + 1] = o[j * 4 + 2] = v; o[j * 4 + 3] = 255; }
+    return { d: o, w, h };
+  }
+  // Lee una ventana de LCD ya emparejada (fondo blanco, números oscuros) con varios umbrales fijos.
+  // Vale solo si al menos 2 umbrales leen lo mismo y ninguno lee otra cosa.
+  function readFlat(f) {
+    const { w, h } = f, n = w * h, L = new Uint8Array(n);
+    for (let j = 0; j < n; j++) L[j] = f.d[j * 4];
+    const g = blur(L, w, h), got = [];
+    for (const t of [0.46, 0.5, 0.54, 0.58, 0.62, 0.66, 0.7]) {
+      const m = new Uint8Array(n), cut = 255 * t;
+      for (let j = 0; j < n; j++) m[j] = g[j] < cut ? 1 : 0;
+      m.gray = g; m.lum = L; m.dark = true; m.global = m;
+      const r = toWeight(readMask(m, w, h));
+      if (globalThis.DBG) console.log('  flat', t, '->', r);
+      if (r) got.push(r);
+    }
+    if (got.length < 2 || got.some(t => t !== got[0])) return '';
+    return got[0];
+  }
+  function readLcd(d, w, h) {
+    for (const r of lcdWindows(d, w, h)) {
+      const s = pad(sub(d, w, r.x0, r.y0, r.x1, r.y1, 360, r.slope, true)); // (de lejos se agranda)
+      const t = readFlat(flatten(s));
+      if (t) return t;
+    }
+    // sin borde blanco a la vista (la cámara está tan cerca que solo se ve el vidrio): todo el recuadro
+    return readFlat(flatten(pad(sub(d, w, 0, 0, w, h, 360, 0, true))));
+  }
+
   function readAuto(d, w, h) {
+    // primero como siempre (así la báscula roja sigue igual); si no sale nada, como pantalla LCD con
+    // marco oscuro (Vision Tech)
+    return readBands(d, w, h) || (looksLed(d) ? '' : readLcd(d, w, h));
+  }
+  // ¿pantalla de LED roja/naranja/verde prendida? (mucho color fuerte y brillante). Las LCD no brillan
+  // así (la azul con la luz prendida es azul clarito y no cuenta como rojo/verde).
+  function looksLed(d) {
+    let c = 0;
+    for (let i = 0; i < d.length; i += 16) {
+      const r = d[i], g = d[i + 1], b = d[i + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+      if (mx > 150 && (mx - mn) / mx > 0.5 && mx !== b) c++;
+    }
+    return c > (d.length / 16) * 0.05;
+  }
+  function readBands(d, w, h) {
     const bs = bands(d, w, h), tried = [];
     for (const b of bs) {
       // misma franja ya probada (sale en el mapa LED y en el oscuro)
